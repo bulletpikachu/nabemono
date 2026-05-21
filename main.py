@@ -3,7 +3,6 @@ from dotenv import load_dotenv
 import discord
 import requests
 
-
 load_dotenv()
 
 
@@ -14,7 +13,6 @@ intents = discord.Intents.default()
 intents.message_content = True
 
 client = discord.Client(intents=intents)
-
 
 SYSTEM_PROMPT = """
 You are a concise and helpful Discord assistant.
@@ -50,6 +48,8 @@ async def on_message(message):
 
     context = await get_memory(message.channel)
     prompt = message.content[3:].strip()
+
+    print(f"context: {context}\nprompt: {prompt}")
 
     response = requests.post(
         "http://127.0.0.1:11434/api/generate",
