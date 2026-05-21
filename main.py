@@ -23,9 +23,9 @@ async def get_memory(channel):
     messages = [message async for message in channel.history(limit=10)]
     messages.pop(0) # Remove most recent message (the one that triggered the response)
     messages.reverse()
-    return "\n".join([f"{message.author.name}: {clean_message(message)}" for message in messages])
+    return "\n".join([f"{message.author.name}: {clean_content(message)}" for message in messages])
 
-def clean_message(message):
+def clean_content(message):
     content = message.content
 
     for user in message.mentions:
@@ -47,7 +47,7 @@ async def on_message(message):
         return
 
     context = await get_memory(message.channel)
-    prompt = message.content[3:].strip()
+    prompt = clean_content(message)
 
     print(f"context: {context}\nprompt: {prompt}")
 
