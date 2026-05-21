@@ -19,6 +19,11 @@ You are a concise and helpful Discord assistant.
 Keep responses natural and not overly verbose.
 """
 
+async def get_memory(channel):
+    messages = [message async for message in channel.history(limit=10)]
+    messages.reverse()
+    return "\n".join([f"{message.author.name}: {message.content}" for message in messages])
+
 @client.event
 async def on_ready():
     print(f"Logged in as {client.user}")
@@ -32,7 +37,6 @@ async def on_message(message):
         return
 
     context = await get_memory(message.channel)
-
     prompt = message.content[3:].strip()
 
     response = requests.post(
@@ -53,9 +57,3 @@ async def on_message(message):
     await message.channel.send(result)
 
 client.run(TOKEN)
-
-
-async def get_memory(channel):
-    messages = [message async for message in channel.history(limit=10)]
-    messages.reverse()
-    return "\n".join([f"{message.author.name}: {message.content}" for message in messages])
