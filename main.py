@@ -3,6 +3,7 @@ from dotenv import load_dotenv
 import discord
 import requests
 
+
 load_dotenv()
 
 
@@ -14,6 +15,7 @@ intents.message_content = True
 
 client = discord.Client(intents=intents)
 
+
 SYSTEM_PROMPT = """
 You are a concise and helpful Discord assistant.
 Keep responses natural and not overly verbose.
@@ -21,8 +23,18 @@ Keep responses natural and not overly verbose.
 
 async def get_memory(channel):
     messages = [message async for message in channel.history(limit=10)]
+    messages.pop(0) # Remove most recent message (the one that triggered the response)
     messages.reverse()
-    return "\n".join([f"{message.author.name}: {message.content}" for message in messages])
+    return "\n".join([f"{message.author.name}: {clean_message(message.content)}" for message in messages])
+
+def clean_message(message):
+    content = message.content
+
+    for user in message.mentions:
+        content = content.replace(f"<@{user.id}>", f"@{user.name}")
+        content = content.replace(f"<@!{user.id}>", f"@{user.name}")
+
+    return content
 
 @client.event
 async def on_ready():
