@@ -7,7 +7,7 @@ load_dotenv()
 
 
 TOKEN = os.getenv("BOT_TOKEN")
-MODEL = "sam860/lfm2.5:1.2b"
+MODEL = os.getenv("MODEL")
 
 with open("system_prompt.txt", "r") as f:
     SYSTEM_PROMPT = f.read()
