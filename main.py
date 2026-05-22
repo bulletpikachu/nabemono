@@ -41,7 +41,7 @@ async def prompt_builder(message):
     context = await get_memory(message.channel)
     prompt = clean_content(message)
 
-    print(f"[DEBUG] context: {context}\nprompt: {prompt}")
+    print(f"{SYSTEM_PROMPT}\n\nRECENT CHAT: {context}\n\nUSER PROMPT: {prompt}\n\nRESPONSE:")
 
     return f"{SYSTEM_PROMPT}\n\nRECENT CHAT: {context}\n\nUSER PROMPT: {prompt}\n\nRESPONSE:"
 
