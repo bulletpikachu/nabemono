@@ -51,6 +51,12 @@ async def on_message(message):
 
     if message.author.bot:
         return
+    
+    if message.content == "!clear":
+        response_memory.clear()
+        intent_memory.clear()
+        print("[INTENT]: !clear")
+        return
 
     if client.user not in message.mentions: # Always respond if pinged
 
