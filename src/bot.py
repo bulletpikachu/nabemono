@@ -1,10 +1,10 @@
 import discord
-from config import CHANNEL_ID, TOKEN
-from memory import MemoryManager, StoredMessage
-from prompts import build_prompt
-from classifier import intent_classifier, affection_classifier
-from response import get_response
-from affection import affection_check, get_affection, update_affection, affection_ranking
+from src.config import CHANNEL_ID, TOKEN
+from src.memory import MemoryManager, StoredMessage
+from src.prompts import build_prompt
+from src.classifier import intent_classifier, affection_classifier
+from src.response import get_response
+from src.affection import affection_check, get_affection, update_affection, affection_ranking
 
 intents = discord.Intents.default()
 intents.message_content = True

@@ -1,7 +1,7 @@
 import requests
-from memory import MemoryManager
-from prompts import clean_content, load_intent_classifier, load_affection_classifier
-from config import INTENT_MODEL, AFFECTION_MODEL
+from src.memory import MemoryManager
+from src.prompts import clean_content, load_intent_classifier, load_affection_classifier
+from src.config import INTENT_MODEL, AFFECTION_MODEL
 
 
 async def intent_classifier(message, memory: MemoryManager = None):

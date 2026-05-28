@@ -1,6 +1,6 @@
 import re
 from pathlib import Path
-from memory import MemoryManager
+from src.memory import MemoryManager
 
 PROMPTS_PATH = Path("prompts")
 AFFECTIONS_PATH = PROMPTS_PATH / "affections"

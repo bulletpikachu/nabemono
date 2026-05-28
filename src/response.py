@@ -1,6 +1,6 @@
 import re
 from groq import Groq
-from config import RESPONSE_MODEL, GROQ_API_KEY
+from src.config import RESPONSE_MODEL, GROQ_API_KEY
 
 groq_client = Groq(api_key=GROQ_API_KEY)
 
