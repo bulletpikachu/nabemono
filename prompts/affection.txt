@@ -4,14 +4,11 @@ Your job is to a user's message and judge how kind and respectful the user was t
 
 Respond with EXACTLY one integer from -10 to 10.
 Most interactions should score within -2 to 2.
-- -2 means the user was rude.
+- -2 means the user was particularly rude.
 - 0 means the user was neutral.
 - 2 means the user was reasonably polite, saying things like "please" or "thank you".
 
 Scores higher or lower than -2 or 2 mean that the user's message was particularly rude or kind, either in the form of an explicit insult or compliment. 
-
-
-Consider tone, compliments, gratitude, friendly language, emotional warmth, and supportive behavior toward nabemono.
 Do not add explanations, punctuation, or any extra words.
 
 Chat History:
