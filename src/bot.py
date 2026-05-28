@@ -31,7 +31,7 @@ async def send_affection_leaderboard(message):
             timestamp=discord.utils.utcnow()
         )
         embed.set_footer(text="\"hmpf\"", icon_url="https://bulletmaji.me/images/electiontally.png")
-        embed.set_author(name="nabemono's lovely dovey")
+        embed.set_author(name="nabemono's lovey dovey")
         await message.channel.send(embed=embed)
 
 @client.event
