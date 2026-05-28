@@ -29,10 +29,7 @@ def load_system_prompt():
     return Path("prompts/system_prompt.txt").read_text(encoding="utf-8")
 
 def load_intent_classifier():
-    return Path("prompts/classifier.txt").read_text(encoding="utf-8")
-
-def load_intent(intent):
-    return Path(f"prompts/intents/{intent}.txt").read_text(encoding="utf-8")
+    return Path("prompts/intent.txt").read_text(encoding="utf-8")
 
 def load_affection_classifier():
     return Path("prompts/affection.txt").read_text(encoding="utf-8")
@@ -57,14 +54,13 @@ def clean_content(message):
 
     return content
 
-async def prompt_builder(message, intent, affection="neutral"):
+async def prompt_builder(message, affection="neutral"):
     system_prompt = load_system_prompt()
     context = await get_memory(message.channel, 10, True)
     chat_history = "\n".join([f"{message.author.name}: {clean_content(message)}" for message in context])
 
     prompt = (system_prompt
              .replace("{chat_history}", chat_history)
-             .replace("{intent}", load_intent(intent))
              .replace("{message}", f"{message.author.name}: {clean_content(message)}")
              .replace("{affection}", load_affection(affection)
                       .replace("{user}", message.author.name)))
@@ -154,7 +150,7 @@ async def affection_classifier(message):
             "stream": False,
             "think": False,
             "options": {
-                "temperature": 0.3,
+                "temperature": 0.2,
                 "stop": ["\n", " "]
             }
         },
@@ -169,9 +165,9 @@ async def affection_classifier(message):
 
 def affection_formula(delta, affection):
     print(f"Calculating affection change: delta={delta}, current_affection={affection}")
-    adjusted_delta = float(delta) * (1 - float(affection)/100)**2
+    adjusted_delta = float(delta) / 2
     print(f"Adjusted affection change: {adjusted_delta}")
-    return (float(delta) * (1 - float(affection)/100)**2)
+    return adjusted_delta
 
 def update_affection(user, delta):
     affection_file = Path("affection.csv")
@@ -238,17 +234,19 @@ def get_affection(user):
 def affection_check(affection):
     affection_state = "hate"
 
-    if (affection) > 20.0:
+    if (affection) > 10.0:
         affection_state = "slight_hate"
-    if (affection) > 30.0:
+    if (affection) > 20.0:
         affection_state = "dislike"
-    if (affection) > 40.0:
+    if (affection) > 30.0:
         affection_state = "slight_dislike"
-    if (affection) > 50.0:
-        affection_state = "slight_like"
+    if (affection) > 40.0:
+        affection_state = "neutral"
     if (affection) > 60.0:
-        affection_state = "like"
+        affection_state = "slight_like"
     if (affection) > 70.0:
+        affection_state = "like"
+    if affection > 80.0:
         affection_state = "slight_love"
     if (affection) > 90.0:
         affection_state = "love"
@@ -264,8 +262,14 @@ async def on_message(message):
     if message.author.bot:
         return
     
-    intent = "neutral" # default intent
     if client.user not in message.mentions:
+        if message.content.startswith("!"):
+            print("[INTENT]: !")
+            return
+        if message.content.startswith("l!"):
+            print("[INTENT]: l!")
+            return
+        
         if message.channel.id != int(os.getenv("CHANNEL_ID")):
             return
         intent = await intent_classifier(message)
@@ -274,7 +278,7 @@ async def on_message(message):
 
     affection_state = affection_check(get_affection(message.author.name))
 
-    prompt = await prompt_builder(message, intent, affection_state)
+    prompt = await prompt_builder(message, affection_state)
 
     async with message.channel.typing():
         for sentence in get_response(prompt):
