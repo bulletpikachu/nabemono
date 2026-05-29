@@ -22,12 +22,15 @@ def load_intent_classifier():
 def load_affection_classifier():
     return load_prompt_file(PROMPTS_PATH / "affection.txt")
 
+def load_reminder_classifier():
+    return load_prompt_file(PROMPTS_PATH / "reminder.txt")
 
 def load_affection(affection):
     return load_prompt_file(AFFECTIONS_PATH / f"{affection}.txt")
 
 def load_third_party_affection(affection):
     return load_prompt_file(AFFECTIONS_PATH / "third_party_affections" / f"{affection}.txt")
+
 
 def clean_content(message):
     content = message.content
