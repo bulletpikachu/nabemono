@@ -39,8 +39,6 @@ def update_affection(user, delta):
                 value_num = 50
 
             value_num += affection_formula(delta, value_num)
-            if value_num < 0:
-                value_num = 0
             updated_lines.append(f"{name},{value_num}")
         else:
             updated_lines.append(line)
@@ -50,6 +48,39 @@ def update_affection(user, delta):
 
     AFFECTION_FILE.write_text("\n".join(updated_lines) + ("\n" if updated_lines else ""), encoding="utf-8")
 
+def set_affection(user, new_value):
+    ensure_affection_file()
+
+    lines = AFFECTION_FILE.read_text(encoding="utf-8").splitlines()
+    updated_lines = []
+    found = False
+
+    for line in lines:
+        if not line.strip():
+            continue
+
+        parts = [part.strip() for part in line.split(",", 1)]
+        if len(parts) < 2:
+            updated_lines.append(line)
+            continue
+
+        name, value = parts
+        if name == user:
+            found = True
+            try:
+                value_num = float(value)
+            except ValueError:
+                value_num = 50
+
+            value_num = new_value
+            updated_lines.append(f"{name},{value_num}")
+        else:
+            updated_lines.append(line)
+
+    if not found:
+        updated_lines.append(f"{user},50,0")
+
+    AFFECTION_FILE.write_text("\n".join(updated_lines) + ("\n" if updated_lines else ""), encoding="utf-8")
 
 def get_affection(user):
     ensure_affection_file()
@@ -119,3 +150,21 @@ def affection_check(affection):
         affection_state = "love"
 
     return affection_state
+
+def get_users():
+    ensure_affection_file()
+
+    users = []
+    lines = AFFECTION_FILE.read_text(encoding="utf-8").splitlines()
+    for line in lines:
+        if not line.strip():
+            continue
+
+        parts = [part.strip() for part in line.split(",", 1)]
+        if len(parts) < 2:
+            continue
+
+        name, value = parts
+        users.append(name)
+
+    return users
