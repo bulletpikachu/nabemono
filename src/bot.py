@@ -17,27 +17,6 @@ client = commands.Bot(
 
 response_memory = MemoryManager(max_messages=10)
 intent_memory = MemoryManager(max_messages=10)
-    
-async def send_affection_leaderboard(message):
-    async with message.channel.typing():
-        ranking = affection_ranking()
-        lines = []
-
-        for i, (username, value) in enumerate(ranking):
-            lines.append(f"{i+1}. {username:<20} {value:>0.0f}")
-
-        text = "```\n" + "          \n".join(lines) + "\n```"
-
-        embed = discord.Embed(
-            title="♡♡♡ HEART METER ♡♡♡",
-            description=text,
-            color=discord.Color.pink(),
-            timestamp=discord.utils.utcnow()
-        )
-        embed.set_footer(text="\"hmpf\"", icon_url="https://bulletmaji.me/images/electiontally.png")
-        embed.set_author(name="nabemono's lovey dovey")
-        await message.channel.send(embed=embed)
-
 
 @client.event
 async def on_ready():
@@ -68,6 +47,29 @@ async def secret(interaction: discord.Interaction, code: str):
     await interaction.channel.send(code)
     await interaction.response.send_message("sent", ephemeral=True)
 
+
+@client.tree.command(name="affection", description="view affection leaderboard")
+async def affection(interaction: discord.Interaction):
+    ranking = affection_ranking()
+    lines = []
+
+    for i, (username, value) in enumerate(ranking):
+        lines.append(f"{i+1}. {username:<20} {value:>0.0f}")
+
+    text = "```\n" + "          \n".join(lines) + "\n```"
+
+    embed = discord.Embed(
+        title="♡♡♡ HEART METER ♡♡♡",
+        description=text,
+        color=discord.Color.pink(),
+        timestamp=discord.utils.utcnow()
+    )
+    embed.set_footer(text="\"hmpf\"", icon_url="https://bulletmaji.me/images/electiontally.png")
+    embed.set_author(name="nabemono's lovey dovey")
+
+    await interaction.response.send_message(embed=embed)
+    return
+
 @client.event
 async def on_message(message):
     response_memory.add_message(message)
@@ -75,8 +77,8 @@ async def on_message(message):
 
     if message.embeds:
         if message.author == client.user:
-            response_memory.edit_last_message_content(message.channel.id, "EMBED")
-            intent_memory.edit_last_message_content(message.channel.id, "EMBED")
+            response_memory.pop(message.channel.id)
+            intent_memory.pop(message.channel.id)
 
     if message.author.bot:
         return
@@ -96,24 +98,16 @@ async def on_message(message):
     
         
         if message.content == "yo betanine":
-            await message.channel.send("https://media.discordapp.net/stickers/1485928821038383314.webp?size=320&quality=lossless")
+            sticker = discord.utils.get(message.guild.stickers, id=1485928821038383314)
+            await message.channel.send(stickers=[sticker])
             return
 
         intent = await intent_classifier(message, intent_memory)
         if intent.lower() == "ignore":
             return
-        if intent.lower() == "affection_status":
-            intent_memory.edit_last_message_content(message.channel.id, "")
-            await send_affection_leaderboard(message)
-            return
 
     else:
         print("[INTENT]: pinged")
-        intent = await intent_classifier(message, intent_memory)
-        if intent.lower() == "affection_status":
-            intent_memory.edit_last_message_content(message.channel.id, "")
-            await send_affection_leaderboard(message)
-            return
 
 
     affection_state = affection_check(get_affection(message.author.name))

@@ -3,12 +3,6 @@ You are a routing classifier for a Discord bot named nabemono.
 Respond with exactly one of these words:
 IGNORE
 RESPONSE
-AFFECTION_STATUS
-
-AFFECTION_STATUS if: 
-- the user is asking about affection levels
-- seeing their affection levels
-- seeing the affection leaderboard
 
 RESPOND if:
 - the user is directly addressing nabemono
@@ -44,9 +38,6 @@ UserA: nabemono how do I solve this question?
 Output: RESPOND
 (Reason: nabemono was directly addressed)
 
-Chat:
-UserA: nabemono show me affection levels
-Output: AFFECTION_STATUS
 
 ---
 Analyze the following chat history. Respond with EXACTLY one word.

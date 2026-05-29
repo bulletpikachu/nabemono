@@ -41,6 +41,12 @@ class MemoryManager:
             last_message = self._messages.get(channel_id, deque(maxlen=self.max_messages))[-1]
             last_message.content = new_content
 
+    def pop(self, channel_id):
+        """Remove and return the most recent message."""
+        if self._messages.get(channel_id):
+            return self._messages.get(channel_id, deque(maxlen=self.max_messages)).pop()
+        return None
+
     def clear(self):
         """Remove all stored messages."""
         self._messages.clear()
