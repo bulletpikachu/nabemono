@@ -37,7 +37,7 @@ def clean_content(message):
 
 async def build_prompt(message, affection="neutral", memory: MemoryManager = None):
     system_prompt = load_system_prompt()
-    context = memory.get_messages(10, True) if memory else []
+    context = memory.get_messages(message.channel.id, 10, True) if memory else []
     chat_history = "\n".join(
         [f"{message.author.name}: {clean_content(message)}" for message in context]
     )

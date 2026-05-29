@@ -5,7 +5,7 @@ from src.config import INTENT_MODEL, AFFECTION_MODEL
 
 
 async def intent_classifier(message, memory: MemoryManager = None):
-    context = memory.get_messages(5, True) if memory else []
+    context = memory.get_messages(message.channel.id, 5, True) if memory else []
     chat_history = "\n".join(
         [f"{message.author.name}: {clean_content(message)}" for message in context]
     )

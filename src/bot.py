@@ -20,9 +20,9 @@ async def send_affection_leaderboard(message):
         lines = []
 
         for i, (username, value) in enumerate(ranking):
-            lines.append(f"{i+1}. {username:<14} {value:>0.0f}")
+            lines.append(f"{i+1}. {username:<20} {value:>0.0f}")
 
-        text = "```\n" + "\n".join(lines) + "\n```"
+        text = "```\n" + "          \n".join(lines) + "\n```"
 
         embed = discord.Embed(
             title="♡♡♡ HEART METER ♡♡♡",
@@ -33,6 +33,7 @@ async def send_affection_leaderboard(message):
         embed.set_footer(text="\"hmpf\"", icon_url="https://bulletmaji.me/images/electiontally.png")
         embed.set_author(name="nabemono's lovey dovey")
         await message.channel.send(embed=embed)
+
 
 @client.event
 async def on_ready():
@@ -46,8 +47,8 @@ async def on_message(message):
 
     if message.embeds:
         if message.author == client.user:
-            response_memory.edit_last_message_content("EMBED")
-            intent_memory.edit_last_message_content("EMBED")
+            response_memory.edit_last_message_content(message.channel.id, "EMBED")
+            intent_memory.edit_last_message_content(message.channel.id, "EMBED")
 
     if message.author.bot:
         return
@@ -79,7 +80,7 @@ async def on_message(message):
         if intent.lower() == "ignore":
             return
         if intent.lower() == "affection_status":
-            intent_memory.edit_last_message_content("")
+            intent_memory.edit_last_message_content(message.channel.id, "")
             await send_affection_leaderboard(message)
             return
 
@@ -87,11 +88,10 @@ async def on_message(message):
         print("[INTENT]: pinged")
         intent = await intent_classifier(message, intent_memory)
         if intent.lower() == "affection_status":
-            intent_memory.edit_last_message_content("")
+            intent_memory.edit_last_message_content(message.channel.id, "")
             await send_affection_leaderboard(message)
             return
 
-        
 
     affection_state = affection_check(get_affection(message.author.name))
     prompt = await build_prompt(message, affection_state, response_memory)
