@@ -7,7 +7,9 @@ groq_client = Groq(api_key=GROQ_API_KEY)
 
 def get_response(prompt):
     stream = groq_client.chat.completions.create(
-        messages=[{"role": "system", "content": prompt}],
+        messages=[
+            {"role": "system", "content": prompt[0]},
+            {"role": "user", "content": prompt[1]}],
         model=RESPONSE_MODEL,
         temperature=0.6,
         max_completion_tokens=1024,

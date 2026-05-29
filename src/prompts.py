@@ -45,12 +45,12 @@ async def build_prompt(message, affection="neutral", memory: MemoryManager = Non
     prompt = (
         system_prompt
         .replace("{chat_history}", chat_history)
-        .replace("{message}", f"{message.author.name}: {clean_content(message)}")
         .replace(
             "{affection}",
             load_affection(affection).replace("{user}", message.author.name),
         )
     )
-    print(prompt)
 
-    return prompt
+    print(f"[PROMPT]: {prompt}")
+    print(f"{message.author.name}: {clean_content(message)}")
+    return prompt, (f"{message.author.name}: {clean_content(message)}")
