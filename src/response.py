@@ -1,6 +1,6 @@
 import re
 from groq import Groq
-from src.config import RESPONSE_MODEL, GROQ_API_KEY
+from src.config import RESPONSE_MODEL, IMAGE_MODEL, GROQ_API_KEY
 
 groq_client = Groq(api_key=GROQ_API_KEY)
 
@@ -34,5 +34,35 @@ def get_response(prompt):
 
             buffer = remaining_buffer + sentences[-1]
 
+
     if buffer.strip():
         yield buffer.strip().rstrip(".")
+
+def read_image(url):
+    completion = groq_client.chat.completions.create(
+        model=IMAGE_MODEL,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Provide a short description of this image in under 5 sentences."
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": url
+                        }
+                    }
+                ]
+            }
+        ],
+        temperature=1,
+        max_completion_tokens=1024,
+        top_p=1,
+        stream=False,
+        stop=None,
+    )
+
+    return completion.choices[0].message.content

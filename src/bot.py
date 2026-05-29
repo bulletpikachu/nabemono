@@ -5,8 +5,8 @@ from src.config import CHANNEL_ID, TOKEN
 from src.memory import MemoryManager, StoredMessage
 from src.prompts import build_prompt
 from src.classifier import intent_classifier, affection_classifier
-from src.response import get_response
-from src.affection import affection_check, get_affection, update_affection, affection_ranking
+from src.response import get_response, read_image
+from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -70,10 +70,29 @@ async def affection(interaction: discord.Interaction):
     await interaction.response.send_message(embed=embed)
     return
 
+@client.tree.command(name="setaffection", description="set someone's affection")
+async def setaffection(interaction: discord.Interaction, username: str, value: float):
+    if interaction.user.id != 373690298855063553:
+        await interaction.response.send_message("uhh.. who are you?")
+        return
+    set_affection(username, value)
+    await interaction.response.send_message(f"set {username}'s affection to {value}", ephemeral=True)
+
+
 @client.event
 async def on_message(message):
+    if (
+    message.attachments
+    and message.attachments[0].content_type
+    and message.attachments[0].content_type.startswith("image/")
+    ):
+        url = message.attachments[0].url
+        print(url)
+        message.content += (f"\nATTACHED IMAGE: {read_image(url)}")
+
     response_memory.add_message(message)
     intent_memory.add_message(StoredMessage(message))
+    
 
     if message.embeds:
         if message.author == client.user:

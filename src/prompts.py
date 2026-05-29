@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 from src.memory import MemoryManager
+from src.affection import affection_check, get_users, get_affection
 
 PROMPTS_PATH = Path("prompts")
 AFFECTIONS_PATH = PROMPTS_PATH / "affections"
@@ -25,6 +26,9 @@ def load_affection_classifier():
 def load_affection(affection):
     return load_prompt_file(AFFECTIONS_PATH / f"{affection}.txt")
 
+def load_third_party_affection(affection):
+    return load_prompt_file(AFFECTIONS_PATH / "third_party_affections" / f"{affection}.txt")
+
 def clean_content(message):
     content = message.content
 
@@ -34,6 +38,17 @@ def clean_content(message):
 
     return content
 
+def check_for_users(message):
+    users = get_users()
+    mentioned_users = set()
+    for user in message.mentions:
+        if user in users:
+            mentioned_users.add(user.name.lower())
+    for user in users:
+        if re.search(rf"\b{re.escape(user)}\b", message.content, re.IGNORECASE):
+            mentioned_users.add(user.lower())
+
+    return list(mentioned_users)
 
 async def build_prompt(message, affection="neutral", memory: MemoryManager = None):
     system_prompt = load_system_prompt()
@@ -41,6 +56,11 @@ async def build_prompt(message, affection="neutral", memory: MemoryManager = Non
     chat_history = "\n".join(
         [f"{message.author.name}: {clean_content(message)}" for message in context]
     )
+    third_party_affection = ""
+    users = check_for_users(message)
+    for user in users:
+        user_affection = affection_check(get_affection(user))
+        third_party_affection += (f"{load_third_party_affection(user_affection).replace("{user}", user)}\n")
 
     prompt = (
         system_prompt
@@ -49,6 +69,7 @@ async def build_prompt(message, affection="neutral", memory: MemoryManager = Non
             "{affection}",
             load_affection(affection).replace("{user}", message.author.name),
         )
+        .replace("{third_party_affection}", third_party_affection)
     )
 
     print(f"[PROMPT]: {prompt}")

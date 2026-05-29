@@ -3,6 +3,7 @@ from collections import deque
 class StoredMessage:
     def __init__(self, message):
         self.id = message.id
+        self.attachments = message.attachments
         self.author = message.author
         self.channel = message.channel
         self.content = message.content
