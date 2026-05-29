@@ -46,5 +46,4 @@ class MemoryManager:
         self._messages.clear()
 
     def __len__(self):
-        print(f"[MEMORY]: len {len(self._messages)}")
         return len(self._messages)
