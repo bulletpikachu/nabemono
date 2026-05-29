@@ -1,4 +1,6 @@
 import discord
+from discord.ext import commands
+from discord import app_commands
 from src.config import CHANNEL_ID, TOKEN
 from src.memory import MemoryManager, StoredMessage
 from src.prompts import build_prompt
@@ -9,7 +11,9 @@ from src.affection import affection_check, get_affection, update_affection, affe
 intents = discord.Intents.default()
 intents.message_content = True
 
-client = discord.Client(intents=intents)
+client = commands.Bot(
+    command_prefix="!",
+    intents=intents)
 
 response_memory = MemoryManager(max_messages=10)
 intent_memory = MemoryManager(max_messages=10)
@@ -39,6 +43,30 @@ async def send_affection_leaderboard(message):
 async def on_ready():
     print(f"Logged in as {client.user}")
 
+    try:
+        synced = await client.tree.sync()
+        print(f"Synced {len(synced)} commands")
+    except Exception as e:
+        print(e)
+
+
+@client.tree.command(name="clear", description="clears nabemono's short term memory.")
+async def clear(interaction: discord.Interaction):
+    if interaction.user.id != 373690298855063553:
+        await interaction.response.send_message("i don't want to forget!")
+        return
+    response_memory.clear()
+    intent_memory.clear()
+    await interaction.response.send_message("ow! ...what happened?")
+
+
+@client.tree.command(name="secret", description="secret!")
+async def secret(interaction: discord.Interaction, code: str):
+    if interaction.user.id != 373690298855063553:
+        await interaction.response.send_message("you found the secret command!", ephemeral=True)
+        return
+    await interaction.channel.send(code)
+    await interaction.response.send_message("sent", ephemeral=True)
 
 @client.event
 async def on_message(message):
@@ -52,12 +80,7 @@ async def on_message(message):
 
     if message.author.bot:
         return
-    
-    if message.content == "!clear":
-        response_memory.clear()
-        intent_memory.clear()
-        print("[INTENT]: !clear")
-        return
+
 
     if client.user not in message.mentions: # Always respond if pinged
 
