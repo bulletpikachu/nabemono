@@ -1,42 +1,86 @@
 import re
 from groq import Groq
 from src.config import RESPONSE_MODEL, IMAGE_MODEL, GROQ_API_KEY
+import json
+from src.tools import execute_tool_call
+
 
 groq_client = Groq(api_key=GROQ_API_KEY)
+with open("src/tools.json", "r", encoding="utf-8") as f:
+    tools = json.load(f)
 
+async def get_response(prompt):
+    message = prompt[2]
 
-def get_response(prompt):
-    stream = groq_client.chat.completions.create(
-        messages=[
+    messages = [
             {"role": "system", "content": prompt[0]},
-            {"role": "user", "content": prompt[1]}],
+            {"role": "user", "content": prompt[1]}]
+    completion = groq_client.chat.completions.create(
+        messages=messages,
         model=RESPONSE_MODEL,
         temperature=0.6,
         max_completion_tokens=1024,
-        stream=True,
+        stream=False,
         include_reasoning=False,
+        tools=tools,
     )
 
-    buffer = ""
-    for chunk in stream:
-        if chunk.choices[0].delta.content:
-            buffer += chunk.choices[0].delta.content
-            sentences = re.split(r'(?<=[.!?])\s+|\n+', buffer)
+    messages.append(completion.choices[0].message)
+    final = None
 
-            remaining_buffer = ""
-            for sentence in sentences[:-1]:
-                if sentence.strip():
-                    if sentence.rstrip().endswith(".."):
-                        # Multiple periods - keep buffering, don't yield
-                        remaining_buffer += sentence + " "
-                    else:
-                        yield sentence.strip().rstrip(".")
+    # Check for tool calls
+    if completion.choices[0].message.tool_calls:
+        # Execute each tool call
+        for tool_call in completion.choices[0].message.tool_calls:
+            function_response = await execute_tool_call(message, tool_call)
+            
+            # Add tool result to messages
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call.id,
+                "name": tool_call.function.name,
+                "content": str(function_response)
+            })
+        
+        # Send results back and get final response
+        final = groq_client.chat.completions.create(
+            model="openai/gpt-oss-120b",
+            messages=messages
+        )
+    if final:
+        text = final.choices[0].message.content.strip()
+        print(f"[TOKENS]: {completion.usage.total_tokens}")
+        print(f"[TOKENS]: {final.usage.total_tokens}")
+    else: 
+        text = completion.choices[0].message.content.strip()
+        print(f"[TOKENS]: {completion.usage.total_tokens}")
+    
+    if not text:
+        return []
 
-            buffer = remaining_buffer + sentences[-1]
+    buffer = text
+    sentences = re.split(r'(?<=[.!?])\s+|\n+', buffer)
+    output = []
+    remaining = ""
 
+    for sentence in sentences:
+        sentence = sentence.strip()
+        if not sentence:
+            continue
 
-    if buffer.strip():
-        yield buffer.strip().rstrip(".")
+        if sentence.rstrip().endswith(".."):
+            remaining += sentence + " "
+            continue
+
+        full_sentence = (remaining + sentence).strip()
+        remaining = ""
+        if full_sentence:
+            output.append(full_sentence.rstrip("."))
+
+    if remaining.strip():
+        output.append(remaining.strip().rstrip("."))
+
+    return output
 
 def read_image(url):
     completion = groq_client.chat.completions.create(

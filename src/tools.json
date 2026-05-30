@@ -1,0 +1,48 @@
+[
+{
+    "type": "function",
+    "function": {
+        "name": "reminder",
+        "description": "Create an asyncio reminder task to set a reminder",
+        "parameters": {
+        "type": "object",
+        "properties": {
+            "seconds": {
+            "type": "integer",
+            "description": "The number of seconds to wait before sending the reminder"
+            },
+            "reminder_message": {
+                "type": "string",
+                "description": "The message to send when the reminder goes off"
+            }
+        },
+        "required": ["seconds", "reminder_message"]
+        }
+    }
+},
+{
+    "type": "function",
+    "function": {
+        "name": "get_server_stats",
+        "description": "Get global TETR.IO server statistics, including user counts, ranked player counts, account creation rates, total games played, total playtime, total pieces placed, total inputs, and other aggregate server metrics.."
+    }
+},
+{
+    "type": "function",
+    "function": {
+        "name": "get_user_tetra_league",
+        "description": 
+            "Retrieve a TETR.IO player's Tetra League statistics. Returns current rank, rating (TR and Glicko), leaderboard placement, percentile, games played, games won, recent APM/PPS/VS performance metrics, and rank progression information.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "user": {
+                    "type": "string",
+                    "description": "The lowercase username or user ID to look up."
+                }
+            },
+            "required": ["user"]
+        }
+    }
+}
+]

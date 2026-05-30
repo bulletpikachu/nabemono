@@ -77,4 +77,4 @@ async def build_prompt(message, affection="neutral", memory: MemoryManager = Non
 
     print(f"[PROMPT]: {prompt}")
     print(f"{message.author.name}: {clean_content(message)}\n")
-    return prompt, (f"{message.author.name}: {clean_content(message)}")
+    return prompt, (f"{message.author.name}: {clean_content(message)}"), message

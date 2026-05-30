@@ -5,7 +5,7 @@ from src.config import CHANNEL_ID, TOKEN
 from src.memory import MemoryManager, StoredMessage
 from src.prompts import build_prompt
 from src.quotes import get_clear_quote
-from src.classifier import intent_classifier, affection_classifier, reminder_classifier
+from src.classifier import intent_classifier, affection_classifier
 from src.response import get_response, read_image
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 import asyncio
@@ -128,34 +128,23 @@ async def on_message(message):
         return
     
     if client.user not in message.mentions:
-        intent = "ignore" # default to ignore if not pinged
-
-    classified_intent = await intent_classifier(message, intent_memory)
-    if classified_intent.lower() != "ignore":
-        intent = classified_intent.lower()
-    
-    if intent == "function_reminder":
-        seconds = int(await reminder_classifier(message.content))
-        asyncio.create_task(
-            reminder_task(
-                message.channel,
-                message.author,
-                seconds,
-                "REMINDER!!!!!!"
-            )
-        )
-
-    if intent == "ignore":
-        return
-
+        intent = await intent_classifier(message, intent_memory)
+        if intent == "ignore":
+            return
+   
     affection_state = affection_check(get_affection(message.author.name))
     prompt = await build_prompt(message, affection_state, response_memory)
 
     async with message.channel.typing():
-        for sentence in get_response(prompt):
-            if len(sentence) > 1900:
-                sentence = sentence[:1900]
-            await message.channel.send(sentence)
+        sentences = await get_response(prompt)
+        for sentence in sentences:
+            if not sentence:
+                continue
+            if len(sentence) <= 1900:
+                await message.channel.send(sentence)
+            else:
+                for start in range(0, len(sentence), 1900):
+                    await message.channel.send(sentence[start : start + 1900])
 
     affection = await affection_classifier(message)
     update_affection(message.author.name, affection)
