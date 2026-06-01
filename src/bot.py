@@ -112,8 +112,9 @@ async def on_message(message):
     if message.author.bot:
         return
 
-    if message.channel.id != CHANNEL_ID:
-        return
+    if client.user not in message.mentions: # clean this up later
+        if message.channel.id != CHANNEL_ID:
+            return
     
     if message.content.startswith("!"): # ignore commands meant for other bots
         print("[INTENT]: !")
