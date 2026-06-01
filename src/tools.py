@@ -31,6 +31,7 @@ async def reminder_task(channel, user, seconds, reminder_message):
     )
 
 async def reminder(original_message, seconds, reminder_message):
+    print("[TOOL] reminder")
     asyncio.create_task(
             reminder_task(
                 original_message.channel,
@@ -42,6 +43,7 @@ async def reminder(original_message, seconds, reminder_message):
     return "Reminder task created!"
 
 async def get_server_stats(message):
+    print("[TOOL] get_server_stats")
     return cached_get(
         "https://ch.tetr.io/api/general/stats",
         cache_time=60,
@@ -51,6 +53,7 @@ async def get_server_stats(message):
     )["data"]
 
 async def get_user_tetra_league(message, user):
+    print("[TOOL] get_user_tetra_league")
     data = cached_get(
         f"https://ch.tetr.io/api/users/{user}/summaries/league",
         cache_time=300,
