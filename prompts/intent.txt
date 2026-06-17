@@ -7,7 +7,6 @@ RESPONSE
 RESPOND if:
 - the user is directly addressing nabemono
 - requesting general information
-- requesting follow-up information to a message from nabemono
 - the user is conversing in response to a message from nabemono
 
 IGNORE if:

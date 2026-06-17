@@ -13,18 +13,11 @@
             },
             "reminder_message": {
                 "type": "string",
-                "description": "The message to send when the reminder goes off"
+                "description": "The message to send to the user when the reminder goes off"
             }
         },
         "required": ["seconds", "reminder_message"]
         }
-    }
-},
-{
-    "type": "function",
-    "function": {
-        "name": "get_server_stats",
-        "description": "Get global TETR.IO server statistics, including user counts, ranked player counts, account creation rates, total games played, total playtime, total pieces placed, total inputs, and other aggregate server metrics.."
     }
 },
 {

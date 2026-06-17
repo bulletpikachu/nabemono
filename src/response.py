@@ -19,9 +19,9 @@ async def get_response(prompt):
         messages=messages,
         model=RESPONSE_MODEL,
         temperature=0.6,
-        max_completion_tokens=1024,
         stream=False,
         include_reasoning=False,
+        reasoning_effort="none",
         tools=tools,
     )
 
@@ -49,11 +49,11 @@ async def get_response(prompt):
         )
     if final:
         text = final.choices[0].message.content.strip()
-        print(f"[TOKENS]: {completion.usage.total_tokens}")
-        print(f"[TOKENS]: {final.usage.total_tokens}")
+        print(f"[TOKENS]: completion:{completion.usage.total_tokens}")
+        print(f"[TOKENS]: final:{final.usage.total_tokens}")
     else: 
         text = completion.choices[0].message.content.strip()
-        print(f"[TOKENS]: {completion.usage.total_tokens}")
+        print(f"[TOKENS]: completion:{completion.usage.total_tokens}")
     
     if not text:
         return []

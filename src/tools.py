@@ -42,16 +42,6 @@ async def reminder(original_message, seconds, reminder_message):
         )
     return "Reminder task created!"
 
-async def get_server_stats(message):
-    print("[TOOL] get_server_stats")
-    return cached_get(
-        "https://ch.tetr.io/api/general/stats",
-        cache_time=60,
-        headers={
-            "USER-Agent": "nabemono/1.0"
-        }
-    )["data"]
-
 async def get_user_tetra_league(message, user):
     print("[TOOL] get_user_tetra_league")
     data = cached_get(
@@ -67,7 +57,6 @@ async def get_user_tetra_league(message, user):
 # Map function names to implementations
 available_functions = {
     "reminder": reminder,
-    "get_server_stats": get_server_stats,
     "get_user_tetra_league": get_user_tetra_league
 }
 
