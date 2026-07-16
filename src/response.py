@@ -1,15 +1,67 @@
 import re
 from groq import Groq
-from src.config import RESPONSE_MODEL, IMAGE_MODEL, GROQ_API_KEY
+from src.config import GOOGLE_API_KEY, RESPONSE_MODEL, IMAGE_MODEL, GROQ_API_KEY
 import json
 from src.tools import execute_tool_call
+from google import genai
 
 
 groq_client = Groq(api_key=GROQ_API_KEY)
+google_client = genai.Client(api_key=GOOGLE_API_KEY)
 with open("src/tools.json", "r", encoding="utf-8") as f:
     tools = json.load(f)
 
 async def get_response(prompt):
+    message = prompt[2]
+
+    completion = google_client.interactions.create(
+        model = RESPONSE_MODEL,
+        system_instruction=prompt[0],
+        input = prompt[1],
+        generation_config={
+            "thinking_summaries": "auto",
+        },
+        tools=[
+            {"type": "google_search"},
+            {"type": "code_execution"}
+        ]
+    )
+    print(f"[TOKENS]: INPUT: {completion.usage.total_input_tokens} OUTPUT: {completion.usage.total_output_tokens}")
+    buffer = completion.output_text.strip()
+    sentences = re.split(r'(?<=[.!?])\s+|\n+', buffer)
+    output = []
+    remaining = ""
+
+    for sentence in sentences:
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+
+        if sentence.rstrip().endswith(".."):
+            remaining += sentence + " "
+            continue
+
+        full_sentence = (remaining + sentence).strip()
+        remaining = ""
+        if full_sentence:
+            output.append(full_sentence.rstrip("."))
+
+    if remaining.strip():
+        output.append(remaining.strip().rstrip("."))
+    
+    for step in completion.steps:
+        if step.type == "thought":
+            print("Thought summary:")
+            if step.summary:
+                for content_block in step.summary:
+                    if content_block.type == "text":
+                        print(content_block.text)
+            print()
+
+    return output
+
+
+async def groq_get_response(prompt):
     message = prompt[2]
 
     messages = [

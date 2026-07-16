@@ -5,7 +5,6 @@ load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
 
-INTENT_MODEL = os.getenv("INTENT_MODEL")
 RESPONSE_MODEL = os.getenv("RESPONSE_MODEL")
 AFFECTION_MODEL = os.getenv("AFFECTION_MODEL")
 IMAGE_MODEL = os.getenv("IMAGE_MODEL")
@@ -19,3 +18,4 @@ MEMORY_MIN_IMPORTANCE = int(os.getenv("MEMORY_MIN_IMPORTANCE", "1"))
 
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")

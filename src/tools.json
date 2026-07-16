@@ -9,7 +9,7 @@
         "properties": {
             "seconds": {
             "type": "integer",
-            "description": "The number of seconds to wait before sending the reminder"
+            "description": "The time to wait in seconds before sending the reminder"
             },
             "reminder_message": {
                 "type": "string",

@@ -9,10 +9,10 @@ from src.config import (
     MEMORY_TOP_K,
     TOKEN,
 )
-from src.memory import MemoryManager, StoredMessage
+from src.short_term_memory import MemoryManager
 from src.prompts import build_prompt, clean_content
 from src.quotes import get_clear_quote
-from src.classifier import intent_classifier, affection_classifier
+from src.classifier import affection_classifier
 from src.response import get_response, read_image
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 from src.long_term_memory import LongTermMemory
@@ -27,7 +27,6 @@ client = commands.Bot(
     intents=intents)
 
 response_memory = MemoryManager(max_messages=10)
-intent_memory = MemoryManager(max_messages=10)
 long_term_memory = LongTermMemory(
     db_path=MEMORY_DB_PATH,
     embedding_model=MEMORY_EMBEDDING_MODEL,
@@ -71,7 +70,6 @@ async def clear(interaction: discord.Interaction):
         await interaction.response.send_message("i don't want to forget!!")
         return
     response_memory.clear()
-    intent_memory.clear()
     await interaction.response.send_message(get_clear_quote())
 
 
@@ -175,28 +173,21 @@ async def on_message(message):
         message.content += (f"\nATTACHED IMAGE: {read_image(url)}")
 
     response_memory.add_message(message)
-    intent_memory.add_message(StoredMessage(message))
 
     # -------- MESSAGE CHECKS --------
     # Deterministic checks for messages. Usually ignored, but can trigger specific responses.
     
     if message.author.bot: # ignore any bot messages
         return
-    
-    if message.content.startswith("!"): # ignore commands meant for other bots
-        print("[INTENT]: !")
-        return
-    if message.content.startswith("l!"): # lobtris commands
-        print("[INTENT]: l!")
-        return
-
-    if client.user not in message.mentions:
-        if message.channel.id != CHANNEL_ID:
-            return
 
     if message.content.lower().startswith("yo betanine"):
+        if message.channel.id != CHANNEL_ID:
+            return
         sticker = discord.utils.get(message.guild.stickers, id=1485928821038383314)
         await message.channel.send(stickers=[sticker])
+        return
+    
+    if client.user not in message.mentions:
         return
 
     # -------- MEMORY RETRIEVAL --------
