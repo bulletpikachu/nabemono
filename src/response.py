@@ -1,8 +1,9 @@
 import re
 from groq import Groq
-from src.config import GOOGLE_API_KEY, RESPONSE_MODEL, IMAGE_MODEL, GROQ_API_KEY
+from src.config import GOOGLE_API_KEY, RESPONSE_MODEL, GROQ_API_KEY
 import json
 from src.tools import execute_tool_call
+from src.prompts import build_prompt
 from google import genai
 
 
@@ -11,11 +12,20 @@ google_client = genai.Client(api_key=GOOGLE_API_KEY)
 with open("src/tools.json", "r", encoding="utf-8") as f:
     tools = json.load(f)
 
-async def get_response(prompt):
-    message = prompt[2]
-
+async def get_response(message, affection="neutral", memory=None, long_term_memories=None):
+    
+    # ------- BUILD PROMPT -------
+    prompt = await build_prompt(
+        message,
+        affection,
+        memory,
+        long_term_memories=long_term_memories,
+    )
+    
+    # ------- CALL LLM -------
     completion = google_client.interactions.create(
         model = RESPONSE_MODEL,
+        store=False,
         system_instruction=prompt[0],
         input = prompt[1],
         generation_config={
@@ -27,6 +37,8 @@ async def get_response(prompt):
         ]
     )
     print(f"[TOKENS]: INPUT: {completion.usage.total_input_tokens} OUTPUT: {completion.usage.total_output_tokens}")
+    
+    # ------- PARSING -------
     buffer = completion.output_text.strip()
     sentences = re.split(r'(?<=[.!?])\s+|\n+', buffer)
     output = []
@@ -49,6 +61,7 @@ async def get_response(prompt):
     if remaining.strip():
         output.append(remaining.strip().rstrip("."))
     
+    # ------- REASONING STEPS -------
     for step in completion.steps:
         if step.type == "thought":
             print("Thought summary:")
@@ -57,6 +70,10 @@ async def get_response(prompt):
                     if content_block.type == "text":
                         print(content_block.text)
             print()
+
+    # ------- ADD TO MEMORY -------
+    if memory:
+        memory.dump_steps(message, completion.steps)
 
     return output
 
@@ -133,32 +150,3 @@ async def groq_get_response(prompt):
         output.append(remaining.strip().rstrip("."))
 
     return output
-
-def read_image(url):
-    completion = groq_client.chat.completions.create(
-        model=IMAGE_MODEL,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "Provide a short description of this image in under 5 sentences."
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": url
-                        }
-                    }
-                ]
-            }
-        ],
-        temperature=1,
-        max_completion_tokens=1024,
-        top_p=1,
-        stream=False,
-        stop=None,
-    )
-
-    return completion.choices[0].message.content

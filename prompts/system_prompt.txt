@@ -11,6 +11,4 @@ Use long-term memory only when it is relevant.
 LONG-TERM MEMORY:
 {long_term_memory}
 
-CHAT:
-{chat_history}
 

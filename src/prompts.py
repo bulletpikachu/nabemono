@@ -41,10 +41,11 @@ async def build_prompt(
 ):
     # CONTEXT
     system_prompt = load_system_prompt()
-    context = memory.get_messages(message.channel.id, 10, True) if memory else []
-    chat_history = "\n".join(
-        [f"{message.author.name}: {clean_content(message)}" for message in context]
-    )
+    context = memory.get_messages(message.channel.id, 10, False) if memory else []
+    chat_history = []
+    for message in context:
+        chat_history.extend(message_to_turn(message))
+
 
     # LONG TERM MEMORY
     long_term_memory = "\n".join(
@@ -59,7 +60,6 @@ async def build_prompt(
     # BUILD PROMPT
     prompt = (
         system_prompt
-        .replace("{chat_history}", chat_history)
         .replace("{long_term_memory}", long_term_memory)
         .replace(
             "{affection}",
@@ -70,5 +70,17 @@ async def build_prompt(
 
     # RETURN
     print(f"[PROMPT]: {prompt}")
-    print(f"{message.author.name}: {clean_content(message)}\n")
-    return prompt, (f"{message.author.name}: {clean_content(message)}"), message
+    print(f"[CHAT HISTORY]: {chat_history}")
+    return prompt, chat_history
+
+def message_to_turn(message):
+    if message.steps_dump:
+        return message.steps_dump
+
+    return [{
+        "type": "user_input",
+        "content": [{
+            "type": "text",
+            "text": f"{message.author.name}: {clean_content(message)}",
+        }],
+    }]

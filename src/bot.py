@@ -10,10 +10,10 @@ from src.config import (
     TOKEN,
 )
 from src.short_term_memory import MemoryManager
-from src.prompts import build_prompt, clean_content
+from src.prompts import clean_content
 from src.quotes import get_clear_quote
 from src.classifier import affection_classifier
-from src.response import get_response, read_image
+from src.response import get_response
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 from src.long_term_memory import LongTermMemory
 from src.memory_extractor import extract_memory
@@ -160,18 +160,9 @@ async def memory_clear_user(interaction: discord.Interaction, username: str):
 
 @client.event
 async def on_message(message):
-    # -------- READ IMAGES --------
-    # Read any images sent to CHANNEL_ID and append description
-    if (
-    message.channel.id == CHANNEL_ID
-    and message.attachments
-    and message.attachments[0].content_type
-    and message.attachments[0].content_type.startswith("image/")
-    ):
-        url = message.attachments[0].url
-        print(url)
-        message.content += (f"\nATTACHED IMAGE: {read_image(url)}")
-
+    # -------- ADD TO SHORT-TERM MEMORY --------
+    if message.author == client.user: # nabemono's messages are stored in memory during response generation
+        return
     response_memory.add_message(message)
 
     # -------- MESSAGE CHECKS --------
@@ -207,18 +198,15 @@ async def on_message(message):
         print(f"[MEMORY SEARCH ERROR]: {e}")
         long_term_memories = []
 
-    # -------- BUILD PROMPT --------
-    affection_state = affection_check(get_affection(message.author.name))
-    prompt = await build_prompt(
-        message,
-        affection_state,
-        response_memory,
-        long_term_memories=long_term_memories,
-    )
-
     # -------- SEND RESPONSE --------
+    affection_state = affection_check(get_affection(message.author.name))
     async with message.channel.typing():
-        sentences = await get_response(prompt)
+        sentences = await get_response(
+            message,
+            affection_state,
+            response_memory,
+            long_term_memories=long_term_memories,
+        )
         for sentence in sentences:
             if not sentence:
                 continue
