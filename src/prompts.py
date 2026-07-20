@@ -1,3 +1,4 @@
+import base64
 import re
 from pathlib import Path
 from src.short_term_memory import MemoryManager
@@ -74,13 +75,33 @@ async def build_prompt(
     return prompt, chat_history
 
 def message_to_turn(message):
-    if message.steps_dump:
+    if message.steps_dump and not getattr(message, "images", []):
         return message.steps_dump
+
+    content = [{
+        "type": "text",
+        "text": f"{message.author.name}: {clean_content(message)}",
+    }]
+    for image in getattr(message, "images", []):
+        image_content = image_to_content(image)
+        if image_content:
+            content.append(image_content)
 
     return [{
         "type": "user_input",
-        "content": [{
-            "type": "text",
-            "text": f"{message.author.name}: {clean_content(message)}",
-        }],
+        "content": content,
     }]
+
+
+def image_to_content(image):
+    try:
+        image_bytes = Path(image.cache_path).read_bytes()
+    except Exception as error:
+        print(f"[IMAGE PROMPT ERROR]: skipped {image.cache_path}: {error}")
+        return None
+
+    return {
+        "type": "image",
+        "data": base64.b64encode(image_bytes).decode("utf-8"),
+        "mime_type": image.content_type,
+    }

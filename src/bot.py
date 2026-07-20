@@ -163,7 +163,7 @@ async def on_message(message):
     # -------- ADD TO SHORT-TERM MEMORY --------
     if message.author == client.user: # nabemono's messages are stored in memory during response generation
         return
-    response_memory.add_message(message)
+    await response_memory.add_message(message)
 
     # -------- MESSAGE CHECKS --------
     # Deterministic checks for messages. Usually ignored, but can trigger specific responses.
