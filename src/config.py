@@ -16,5 +16,6 @@ MEMORY_MIN_SCORE = float(os.getenv("MEMORY_MIN_SCORE", "0.35"))
 MEMORY_MIN_IMPORTANCE = int(os.getenv("MEMORY_MIN_IMPORTANCE", "1"))
 
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
+RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analytics.jsonl")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")

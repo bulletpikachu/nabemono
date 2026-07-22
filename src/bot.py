@@ -17,7 +17,9 @@ from src.response import get_response
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 from src.long_term_memory import LongTermMemory
 from src.memory_extractor import extract_memory
+from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
 import asyncio
+from datetime import datetime, timezone
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -27,6 +29,7 @@ client = commands.Bot(
     intents=intents)
 
 response_memory = MemoryManager(max_messages=10)
+analytics_store = ResponseAnalyticsStore()
 long_term_memory = LongTermMemory(
     db_path=MEMORY_DB_PATH,
     embedding_model=MEMORY_EMBEDDING_MODEL,
@@ -113,6 +116,27 @@ async def setaffection(interaction: discord.Interaction, username: str, value: f
     await interaction.response.send_message(f"set {username}'s affection to {value}", ephemeral=True)
 
 
+@client.tree.command(name="analytics", description="view recent response analytics")
+async def analytics(interaction: discord.Interaction, limit: int = 5):
+    if not is_owner(interaction.user):
+        await interaction.response.send_message("uhh.. who are you?")
+        return
+
+    records = analytics_store.get_recent(limit=max(1, min(limit, 10)))
+    if not records:
+        await interaction.response.send_message("nothing recorded yet")
+        return
+
+    lines = []
+    for record in records:
+        lines.append(
+            f"#{record.message_id} req={record.request_message_id} model={record.model} "
+            f"tok={record.total_tokens} latency={record.latency_ms}ms"
+        )
+
+    await interaction.response.send_message("\n".join(lines))
+
+
 @client.tree.command(name="memory_search", description="search nabemono's long term memory")
 async def memory_search(interaction: discord.Interaction, query: str):
     if not is_owner(interaction.user):
@@ -165,6 +189,38 @@ async def on_message(message):
         return
     await response_memory.add_message(message)
 
+    # -------- VERBAL COMMANDS --------
+    if message.reference and message.content.lower() == "info":
+        if message.reference.resolved:
+            replied_message = message.reference.resolved
+        else:
+            replied_message = await message.channel.fetch_message(
+                message.reference.message_id
+            )
+        if replied_message.author != client.user:
+            return
+
+        record = analytics_store.find_by_message_id(message.reference.message_id)
+        if not record:
+            await message.channel.send("no metrics found for this message")
+            return
+        content = (
+            f"```Message #{record.message_id}\n"
+            f"Requested by #{record.request_message_id}\n"
+            f"Completed by {record.model}\n\n"
+            f"Input: {record.input_tokens}\n"
+            f"Output: {record.output_tokens}\n"
+            f"Thought: {record.thought_tokens}\n"
+            f"Tool: {record.tool_tokens}\n"
+            f"Total: {record.total_tokens}\n\n"
+            f"{record.tool_steps} function calls\n"
+            f"Latency: {record.latency_ms}ms\n```"
+        )
+        async with message.channel.typing():
+            await message.channel.send(content)
+        return
+
+
     # -------- MESSAGE CHECKS --------
     # Deterministic checks for messages. Usually ignored, but can trigger specific responses.
     
@@ -179,6 +235,9 @@ async def on_message(message):
         return
     
     if client.user not in message.mentions:
+        return
+    
+    if message.content.lower().startswith("!"):
         return
 
     # -------- MEMORY RETRIEVAL --------
@@ -201,20 +260,41 @@ async def on_message(message):
     # -------- SEND RESPONSE --------
     affection_state = affection_check(get_affection(message.author.name))
     async with message.channel.typing():
-        sentences = await get_response(
+        sentences, analytics_info = await get_response(
             message,
             affection_state,
             response_memory,
             long_term_memories=long_term_memories,
         )
+        first_response_message = None
         for sentence in sentences:
             if not sentence:
                 continue
             if len(sentence) <= 1900:
-                await message.channel.send(sentence)
+                first_response_message = first_response_message or await message.channel.send(sentence)
             else:
                 for start in range(0, len(sentence), 1900):
-                    await message.channel.send(sentence[start : start + 1900])
+                    first_response_message = first_response_message or await message.channel.send(sentence[start : start + 1900])
+
+        response_message = first_response_message or message
+        response_time = response_message.created_at or datetime.now(timezone.utc)
+        request_time = message.created_at or datetime.now(timezone.utc)
+        latency_ms = max(0, int((response_time - request_time).total_seconds() * 1000))
+        record = ResponseAnalytics(
+            message_id=response_message.id,
+            request_message_id=message.id,
+            channel_id=message.channel.id,
+            model=analytics_info["model"],
+            timestamp=response_time,
+            latency_ms=latency_ms,
+            input_tokens=analytics_info["input_tokens"],
+            output_tokens=analytics_info["output_tokens"],
+            thought_tokens=analytics_info["thought_tokens"],
+            tool_tokens=analytics_info["tool_tokens"],
+            total_tokens=analytics_info["total_tokens"],
+            tool_steps=analytics_info["tool_steps"],
+        )
+        analytics_store.append(record)
 
     affection = await affection_classifier(message)
     update_affection(message.author.name, affection)

@@ -5,6 +5,7 @@ import json
 from src.tools import execute_tool_call
 from src.prompts import build_prompt
 from google import genai
+from src.analytics import ResponseAnalytics
 
 
 groq_client = Groq(api_key=GROQ_API_KEY)
@@ -75,7 +76,20 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
     if memory:
         memory.dump_steps(message, completion.steps)
 
-    return output
+    usage = getattr(completion, "usage", None)
+    tool_steps = sum(1 for step in getattr(completion, "steps", []) if getattr(step, "type", None) == "function_call")
+
+    analytics = {
+        "model": getattr(completion, "model", RESPONSE_MODEL) or RESPONSE_MODEL,
+        "input_tokens": int(getattr(usage, "total_input_tokens", 0) or 0),
+        "output_tokens": int(getattr(usage, "total_output_tokens", 0) or 0),
+        "thought_tokens": int(getattr(usage, "total_thought_tokens", 0) or 0),
+        "tool_tokens": int(getattr(usage, "total_tool_use_tokens", 0) or 0),
+        "total_tokens": int(getattr(usage, "total_tokens", (getattr(usage, "total_input_tokens", 0) or 0) + (getattr(usage, "total_output_tokens", 0) or 0))) or 0,
+        "tool_steps": tool_steps,
+    }
+
+    return output, analytics
 
 
 async def groq_get_response(prompt):
