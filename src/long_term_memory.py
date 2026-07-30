@@ -1,4 +1,7 @@
+import asyncio
 import sqlite3
+import threading
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,12 +22,28 @@ class MemoryRecord:
 
 
 class LongTermMemory:
-    def __init__(self, db_path, embedding_model, top_k=5, min_score=0.35, embedder=None):
+    def __init__(
+        self,
+        db_path,
+        embedding_model,
+        top_k=5,
+        min_score=0.55,
+        # With bge-small, distinct same-template facts ("likes dogs"/"likes
+        # cats", two different birthdays) score up to ~0.95, so only treat
+        # near-identical text as a duplicate; overwriting is destructive.
+        dedup_min_score=0.98,
+        embedder=None,
+    ):
         self.db_path = Path(db_path)
         self.embedding_model = embedding_model
         self.top_k = top_k
         self.min_score = min_score
+        self.dedup_min_score = dedup_min_score
         self._embedder = embedder
+        self._embedder_lock = threading.Lock()
+        # remember() does a check-then-insert; concurrent to_thread calls each
+        # get their own connection, so the dedup check must be serialized.
+        self._write_lock = threading.Lock()
         self._init_db()
 
     def _connect(self):
@@ -32,7 +51,7 @@ class LongTermMemory:
         return sqlite3.connect(self.db_path)
 
     def _init_db(self):
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memories (
@@ -58,15 +77,23 @@ class LongTermMemory:
 
     @property
     def embedder(self):
-        if self._embedder is None:
-            from fastembed import TextEmbedding
+        with self._embedder_lock:
+            if self._embedder is None:
+                from fastembed import TextEmbedding
 
-            self._embedder = TextEmbedding(model_name=self.embedding_model)
-        return self._embedder
+                self._embedder = TextEmbedding(model_name=self.embedding_model)
+            return self._embedder
 
     def _embed(self, text):
-        vector = next(self.embedder.embed([text]))
+        vector = next(iter(self.embedder.embed([text])))
         return np.asarray(vector, dtype=np.float32)
+
+    def _embed_query(self, text):
+        # bge models expect this prefix on queries (but not on stored passages)
+        # for short-query-to-passage retrieval.
+        if "bge" in str(self.embedding_model).lower():
+            text = f"Represent this sentence for searching relevant passages: {text}"
+        return self._embed(text)
 
     @staticmethod
     def _serialize_embedding(vector):
@@ -89,9 +116,32 @@ class LongTermMemory:
             return None
 
         now = datetime.now(timezone.utc).isoformat()
-        embedding = self._serialize_embedding(self._embed(content))
+        embedding = self._embed(content)
+        importance = int(importance)
 
-        with self._connect() as conn:
+        with self._write_lock, closing(self._connect()) as conn, conn:
+            duplicate = self._find_duplicate(conn, user_id, embedding)
+            if duplicate is not None:
+                duplicate_id, duplicate_importance = duplicate
+                conn.execute(
+                    """
+                    UPDATE memories
+                    SET username = ?, content = ?, source_message_id = ?,
+                        importance = ?, updated_at = ?, embedding = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        username,
+                        content,
+                        source_message_id,
+                        max(importance, duplicate_importance),
+                        now,
+                        self._serialize_embedding(embedding),
+                        duplicate_id,
+                    ),
+                )
+                return duplicate_id
+
             cursor = conn.execute(
                 """
                 INSERT INTO memories (
@@ -106,13 +156,35 @@ class LongTermMemory:
                     channel_id,
                     content,
                     source_message_id,
-                    int(importance),
+                    importance,
                     now,
                     now,
-                    embedding,
+                    self._serialize_embedding(embedding),
                 ),
             )
             return cursor.lastrowid
+
+    def _find_duplicate(self, conn, user_id, embedding):
+        """Return (id, importance) of an existing near-identical memory, if any."""
+        rows = conn.execute(
+            "SELECT id, importance, embedding FROM memories WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+
+        best = None
+        best_score = self.dedup_min_score
+        for row_id, row_importance, blob in rows:
+            existing = self._deserialize_embedding(blob)
+            if existing.shape != embedding.shape:
+                continue
+            score = self._cosine_similarity(embedding, existing)
+            if score >= best_score:
+                best = (row_id, row_importance)
+                best_score = score
+        return best
+
+    async def remember_async(self, *args, **kwargs):
+        return await asyncio.to_thread(self.remember, *args, **kwargs)
 
     def search(self, query, top_k=None, min_score=None, user_id=None, channel_id=None):
         if not isinstance(query, str):
@@ -123,7 +195,7 @@ class LongTermMemory:
 
         top_k = top_k if top_k is not None else self.top_k
         min_score = min_score if min_score is not None else self.min_score
-        query_embedding = self._embed(query)
+        query_embedding = self._embed_query(query)
 
         clauses = []
         params = []
@@ -142,12 +214,14 @@ class LongTermMemory:
             {where}
         """
 
-        results = []
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(sql, params).fetchall()
 
+        results = []
         for row in rows:
             memory_embedding = self._deserialize_embedding(row[7])
+            if memory_embedding.shape != query_embedding.shape:
+                continue
             score = self._cosine_similarity(query_embedding, memory_embedding)
             if score >= min_score:
                 results.append(
@@ -166,13 +240,16 @@ class LongTermMemory:
         results.sort(key=lambda memory: (memory.score, memory.importance), reverse=True)
         return results[:top_k]
 
+    async def search_async(self, *args, **kwargs):
+        return await asyncio.to_thread(self.search, *args, **kwargs)
+
     def forget(self, memory_id):
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             cursor = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
             return cursor.rowcount > 0
 
     def clear_user(self, username):
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             cursor = conn.execute(
                 "DELETE FROM memories WHERE lower(username) = lower(?)",
                 (username,),
@@ -180,7 +257,7 @@ class LongTermMemory:
             return cursor.rowcount
 
     def list_for_user(self, username, limit=10):
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 """
                 SELECT id, user_id, username, channel_id, content, source_message_id,

@@ -4,7 +4,9 @@ from discord import app_commands
 from src.config import (
     CHANNEL_ID,
     MEMORY_DB_PATH,
+    MEMORY_DEDUP_MIN_SCORE,
     MEMORY_EMBEDDING_MODEL,
+    MEMORY_EXTRACT_CONTEXT_MESSAGES,
     MEMORY_MIN_SCORE,
     MEMORY_TOP_K,
     TOKEN,
@@ -35,6 +37,7 @@ long_term_memory = LongTermMemory(
     embedding_model=MEMORY_EMBEDDING_MODEL,
     top_k=MEMORY_TOP_K,
     min_score=MEMORY_MIN_SCORE,
+    dedup_min_score=MEMORY_DEDUP_MIN_SCORE,
 )
 OWNER_ID = 373690298855063553
 
@@ -144,7 +147,7 @@ async def memory_search(interaction: discord.Interaction, query: str):
         return
 
     await interaction.response.defer(ephemeral=True, thinking=True)
-    memories = long_term_memory.search(query, min_score=0)
+    memories = await long_term_memory.search_async(query, min_score=0)
     if not memories:
         await interaction.followup.send("no memories found", ephemeral=True)
         return
@@ -242,13 +245,8 @@ async def on_message(message):
 
     # -------- MEMORY RETRIEVAL --------
     try:
-        memory_query = {clean_content(message)}
-        long_term_memories = long_term_memory.search(
-            memory_query,
-            user_id=message.author.id,
-            channel_id=message.channel.id,
-            min_score=0.5,
-        )
+        memory_query = clean_content(message)
+        long_term_memories = await long_term_memory.search_async(memory_query)
         print(
             "[MEMORY RETRIEVED]: "
             + ", ".join([f"{memory.id}:{memory.score:.2f}" for memory in long_term_memories])
@@ -301,9 +299,16 @@ async def on_message(message):
 
     # -------- MEMORY EXTRACTION --------
     try:
-        extracted_memory = await extract_memory(message)
-        if extracted_memory:
-            memory_id = long_term_memory.remember(
+        # Exclude the triggering message by id: newer messages may have
+        # arrived in the channel while the response was being generated.
+        context_messages = [
+            stored_message
+            for stored_message in response_memory.get_messages(message.channel.id)
+            if stored_message.id != message.id
+        ][-MEMORY_EXTRACT_CONTEXT_MESSAGES:]
+        extracted_memories = await extract_memory(message, context_messages=context_messages)
+        for extracted_memory in extracted_memories:
+            memory_id = await long_term_memory.remember_async(
                 user_id=message.author.id,
                 username=message.author.name,
                 channel_id=message.channel.id,
