@@ -44,8 +44,8 @@ async def build_prompt(
     system_prompt = load_system_prompt()
     context = memory.get_messages(message.channel.id, 10, False) if memory else []
     chat_history = []
-    for message in context:
-        chat_history.extend(message_to_turn(message))
+    for context_message in context:
+        chat_history.extend(message_to_turn(context_message))
 
 
     # LONG TERM MEMORY

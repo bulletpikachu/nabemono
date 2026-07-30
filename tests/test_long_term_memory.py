@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,11 @@ class FakeEmbedder:
     def embed(self, texts):
         for text in texts:
             lower = text.lower()
-            if "short" in lower or "terse" in lower:
+            if "wide" in lower:
+                yield np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            elif "similar" in lower:
+                yield np.array([0.99, 0.14, 0.0], dtype=np.float32)
+            elif "short" in lower or "terse" in lower:
                 yield np.array([1.0, 0.0, 0.0], dtype=np.float32)
             elif "music" in lower:
                 yield np.array([0.0, 1.0, 0.0], dtype=np.float32)
@@ -73,6 +78,111 @@ class LongTermMemoryTests(unittest.TestCase):
 
             self.assertTrue(memory.forget(memory_id))
             self.assertEqual([], memory.search("short answers", min_score=0))
+
+    def test_search_filters_by_min_score(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            memory.remember(1, "bushima", 10, "bushima prefers short answers")
+            memory.remember(1, "bushima", 10, "bushima likes music recommendations")
+
+            instance_default = memory.search("terse please")
+            explicit_low = memory.search("terse please", min_score=-1)
+            explicit_high = memory.search("terse please", min_score=0.5)
+
+        # "music" scores 0.0 against the query: below the instance min_score
+        # of 0.35, but included when an explicit min_score overrides it.
+        self.assertEqual(1, len(instance_default))
+        self.assertEqual(2, len(explicit_low))
+        self.assertEqual(1, len(explicit_high))
+        self.assertEqual("bushima prefers short answers", explicit_high[0].content)
+
+    def test_search_respects_top_k(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            memory.remember(1, "bushima", 10, "bushima prefers short answers")
+            memory.remember(2, "friend", 10, "friend wants similar replies")
+            memory.remember(3, "guest", 10, "guest likes music recommendations")
+
+            all_results = memory.search("terse please", min_score=-1)
+            capped = memory.search("terse please", min_score=-1, top_k=1)
+
+            memory.top_k = 2
+            instance_capped = memory.search("terse please", min_score=-1)
+
+        self.assertEqual(3, len(all_results))
+        self.assertEqual(1, len(capped))
+        self.assertEqual("bushima prefers short answers", capped[0].content)
+        self.assertEqual(2, len(instance_capped))
+
+    def test_dedup_refreshes_username(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            memory.remember(1, "bushima", 10, "bushima prefers short answers")
+            memory.remember(1, "nabefan", 10, "bushima wants similar terse replies")
+
+            old_name = memory.list_for_user("bushima")
+            new_name = memory.list_for_user("nabefan")
+
+        self.assertEqual([], old_name)
+        self.assertEqual(1, len(new_name))
+
+    def test_search_rejects_non_string_query(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            memory.remember(1, "bushima", 10, "bushima prefers short answers")
+
+            self.assertEqual([], memory.search({"a set, not a string"}))
+            self.assertEqual([], memory.search(None))
+            self.assertEqual([], memory.search("   "))
+
+    def test_remember_deduplicates_near_identical_memories(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            first_id = memory.remember(
+                1, "bushima", 10, "bushima prefers short answers", importance=2
+            )
+            second_id = memory.remember(
+                1, "bushima", 10, "bushima wants similar terse replies", importance=1
+            )
+
+            stored = memory.list_for_user("bushima")
+
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(1, len(stored))
+        self.assertEqual("bushima wants similar terse replies", stored[0].content)
+        self.assertEqual(2, stored[0].importance)
+
+    def test_remember_does_not_deduplicate_across_users(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            first_id = memory.remember(1, "bushima", 10, "bushima prefers short answers")
+            second_id = memory.remember(2, "friend", 10, "friend prefers short answers")
+
+        self.assertNotEqual(first_id, second_id)
+
+    def test_search_skips_embeddings_with_mismatched_dimensions(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            memory.remember(1, "bushima", 10, "a wide legacy memory")
+            kept_id = memory.remember(1, "bushima", 10, "bushima prefers short answers")
+
+            results = memory.search("terse please", min_score=0)
+
+        self.assertEqual([kept_id], [result.id for result in results])
+
+    def test_async_wrappers_round_trip(self):
+        async def scenario(memory):
+            memory_id = await memory.remember_async(
+                1, "bushima", 10, "bushima prefers short answers"
+            )
+            results = await memory.search_async("terse please")
+            return memory_id, results
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            memory = self.make_memory(Path(temp_dir) / "memory.sqlite3")
+            memory_id, results = asyncio.run(scenario(memory))
+
+        self.assertEqual(memory_id, results[0].id)
 
     def test_clear_user_deletes_only_matching_username(self):
         with tempfile.TemporaryDirectory() as temp_dir:
