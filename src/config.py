@@ -7,7 +7,7 @@ TOKEN = os.getenv("BOT_TOKEN")
 
 RESPONSE_MODEL = os.getenv("RESPONSE_MODEL")
 AFFECTION_MODEL = os.getenv("AFFECTION_MODEL")
-MEMORY_EXTRACT_MODEL = os.getenv("MEMORY_EXTRACT_MODEL", "gemini-2.5-flash-lite")
+MEMORY_EXTRACT_MODEL = os.getenv("MEMORY_EXTRACT_MODEL", "gemma-4-31b-it")
 
 MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "memory.sqlite3")
 MEMORY_EMBEDDING_MODEL = os.getenv("MEMORY_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
@@ -17,7 +17,12 @@ MEMORY_DEDUP_MIN_SCORE = float(os.getenv("MEMORY_DEDUP_MIN_SCORE", "0.98"))
 MEMORY_MIN_IMPORTANCE = int(os.getenv("MEMORY_MIN_IMPORTANCE", "1"))
 MEMORY_EXTRACT_CONTEXT_MESSAGES = int(os.getenv("MEMORY_EXTRACT_CONTEXT_MESSAGES", "5"))
 
+BRAVE_API_KEY = os.getenv("BRAVE_API_KEY")
+BRAVE_MAX_RESULTS = int(os.getenv("BRAVE_MAX_RESULTS", "5"))
+BRAVE_TIMEOUT = float(os.getenv("BRAVE_TIMEOUT", "20"))
+
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
 RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analytics.jsonl")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")

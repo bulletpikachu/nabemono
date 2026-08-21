@@ -43,9 +43,24 @@ async def build_prompt(
     # CONTEXT
     system_prompt = load_system_prompt()
     context = memory.get_messages(message.channel.id, 10, False) if memory else []
+    reply_context = await replied_message_context(message)
     chat_history = []
     for context_message in context:
-        chat_history.extend(message_to_turn(context_message))
+        turns = message_to_turn(context_message)
+        if (
+            reply_context
+            and context_message.id == message.id
+            and turns
+            and turns[0].get("type") == "user_input"
+        ):
+            content = turns[0].get("content") or []
+            text_block = next(
+                (block for block in content if block.get("type") == "text"),
+                None,
+            )
+            if text_block:
+                text_block["text"] = f"{reply_context}\n{text_block['text']}"
+        chat_history.extend(turns)
 
 
     # LONG TERM MEMORY
@@ -73,6 +88,27 @@ async def build_prompt(
     print(f"[PROMPT]: {prompt}")
     print(f"[CHAT HISTORY]: {chat_history}")
     return prompt, chat_history
+
+
+async def replied_message_context(message):
+    reference = getattr(message, "reference", None)
+    if not reference:
+        return None
+
+    replied_message = getattr(reference, "resolved", None)
+    if replied_message is None and getattr(reference, "message_id", None):
+        try:
+            replied_message = await message.channel.fetch_message(reference.message_id)
+        except Exception as error:
+            print(f"[REPLY CONTEXT ERROR]: {error}")
+            return None
+
+    replied_content = getattr(replied_message, "content", "").strip()
+    if not replied_content:
+        return None
+
+    return f'[REPLIED TO MESSAGE: "{replied_content}"]'
+
 
 def message_to_turn(message):
     if message.steps_dump and not getattr(message, "images", []):

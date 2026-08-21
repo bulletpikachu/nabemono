@@ -1,15 +1,14 @@
 [
 {
     "type": "function",
-    "function": {
-        "name": "reminder",
-        "description": "Create an asyncio reminder task to set a reminder",
-        "parameters": {
+    "name": "reminder",
+    "description": "Create an asyncio reminder task to set a reminder",
+    "parameters": {
         "type": "object",
         "properties": {
             "seconds": {
-            "type": "integer",
-            "description": "The time to wait in seconds before sending the reminder"
+                "type": "integer",
+                "description": "The time to wait in seconds before sending the reminder"
             },
             "reminder_message": {
                 "type": "string",
@@ -18,24 +17,25 @@
         },
         "required": ["seconds", "reminder_message"]
         }
-    }
 },
 {
     "type": "function",
-    "function": {
-        "name": "get_user_tetra_league",
-        "description": 
-            "Retrieve a TETR.IO player's Tetra League statistics. Returns current rank, rating (TR and Glicko), leaderboard placement, percentile, games played, games won, recent APM/PPS/VS performance metrics, and rank progression information.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "user": {
-                    "type": "string",
-                    "description": "The lowercase username or user ID to look up."
-                }
+    "name": "web_search",
+    "description": "Search the web for current information using Brave Search",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "The query to search for"
             },
-            "required": ["user"]
-        }
+            "time_range": {
+                "type": "string",
+                "enum": ["day", "week", "month", "year"],
+                "description": "Optional freshness window for search results"
+            }
+        },
+        "required": ["query"]
     }
 }
 ]

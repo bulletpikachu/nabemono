@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
-from src.prompts import message_to_turn
+from src.prompts import build_prompt, message_to_turn
 from src.short_term_memory import StoredImage, StoredMessage
 
 
@@ -113,6 +113,41 @@ class PromptTests(unittest.TestCase):
                 ],
                 turns[0]["content"],
             )
+
+
+class ReplyContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_build_prompt_prepends_replied_message_to_current_turn(self):
+        author = SimpleNamespace(id=1, name="bushima")
+        channel = SimpleNamespace(id=10)
+        message = StoredMessage(
+            id=100,
+            attachments=[],
+            author=author,
+            channel=channel,
+            content="<@9> what do you mean?",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            mentions=[SimpleNamespace(id=9, name="nabemono")],
+        )
+        message.reference = SimpleNamespace(
+            message_id=99,
+            resolved=SimpleNamespace(content="the original message"),
+        )
+        memory = SimpleNamespace(get_messages=lambda *args: [message])
+
+        with (
+            patch("src.prompts.load_system_prompt", return_value="{long_term_memory} {affection} {time}"),
+            patch("src.prompts.load_affection", return_value="neutral"),
+            patch("builtins.print"),
+        ):
+            _, turns = await build_prompt(message, memory=memory)
+
+        self.assertEqual(
+            (
+                '[REPLIED TO MESSAGE: "the original message"]\n'
+                "bushima: @nabemono what do you mean?"
+            ),
+            turns[0]["content"][0]["text"],
+        )
 
 
 if __name__ == "__main__":

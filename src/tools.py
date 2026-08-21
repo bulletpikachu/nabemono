@@ -1,27 +1,19 @@
-import json
 import asyncio
-import requests
-import time
-import requests
+import json
 
-_cache = {}
+import aiohttp
 
-def cached_get(url, cache_time, headers=None):
-    now = time.time()
+from src.config import BRAVE_API_KEY, BRAVE_MAX_RESULTS, BRAVE_TIMEOUT
 
-    if url in _cache:
-        data, expires_at = _cache[url]
-        if now < expires_at:
-            return data
+SNIPPET_LIMIT = 300
+BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
+BRAVE_FRESHNESS = {
+    "day": "pd",
+    "week": "pw",
+    "month": "pm",
+    "year": "py",
+}
 
-    response = requests.get(url, headers=headers).json()
-
-    _cache[url] = (
-        response,
-        now + cache_time
-    )
-
-    return response
 
 async def reminder_task(channel, user, seconds, reminder_message):
     await asyncio.sleep(seconds)
@@ -40,31 +32,71 @@ async def reminder(original_message, seconds, reminder_message):
                 reminder_message
             )
         )
-    return "Reminder task created!"
+    return f"Reminder task created for {original_message.author.name} in {seconds} seconds with message: '{reminder_message}'"
 
-async def get_user_tetra_league(message, user):
-    print("[TOOL] get_user_tetra_league")
-    data = cached_get(
-        f"https://ch.tetr.io/api/users/{user}/summaries/league",
-        cache_time=300,
-        headers={
-            "USER-Agent": "nabemono/1.0"
-        }
-    )["data"]
-    data.pop("past", None)
-    return data
+
+def _trim_snippet(content):
+    content = content or ""
+    if len(content) <= SNIPPET_LIMIT:
+        return content
+    return content[:SNIPPET_LIMIT].rstrip() + "..."
+
+
+def format_search_results(payload, max_results=BRAVE_MAX_RESULTS):
+    web_results = (payload.get("web") or {}).get("results") or []
+    query = payload.get("query") or {}
+    summary = {
+        "query": query.get("original", ""),
+        "results": [
+            {
+                "title": result.get("title", ""),
+                "url": result.get("url", ""),
+                "content": _trim_snippet(result.get("description", "")),
+            }
+            for result in web_results[:max_results]
+        ],
+    }
+
+    if not summary["results"]:
+        summary["note"] = "no results returned"
+
+    return summary
+
+
+async def web_search(original_message, query, time_range=None):
+    print("[TOOL] web_search")
+    if not BRAVE_API_KEY:
+        raise RuntimeError("BRAVE_API_KEY is not configured")
+
+    params = {"q": query, "count": BRAVE_MAX_RESULTS}
+    if time_range:
+        params["freshness"] = BRAVE_FRESHNESS.get(time_range, time_range)
+
+    headers = {
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "X-Subscription-Token": BRAVE_API_KEY,
+    }
+    timeout = aiohttp.ClientTimeout(total=BRAVE_TIMEOUT)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(
+            BRAVE_SEARCH_URL,
+            headers=headers,
+            params=params,
+        ) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
+
+    return json.dumps(format_search_results(payload), ensure_ascii=False)
+
+
 
 # Map function names to implementations
 available_functions = {
     "reminder": reminder,
-    "get_user_tetra_league": get_user_tetra_league
+    "web_search": web_search,
 }
 
 async def execute_tool_call(original_message, tool_call):
-    """Parse and execute a single tool call"""
-    function_name = tool_call.function.name
-    function_to_call = available_functions[function_name]
-    function_args = json.loads(tool_call.function.arguments)
-    
-    # Call the function with unpacked arguments
-    return await function_to_call(original_message, **function_args)
+    function_to_call = available_functions[tool_call.name]
+    return await function_to_call(original_message, **(tool_call.arguments or {}))

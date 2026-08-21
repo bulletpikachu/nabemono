@@ -269,10 +269,16 @@ async def on_message(message):
             if not sentence:
                 continue
             if len(sentence) <= 1900:
-                first_response_message = first_response_message or await message.channel.send(sentence)
+                sent_message = await message.channel.send(sentence)
+                if first_response_message is None:
+                    first_response_message = sent_message
             else:
                 for start in range(0, len(sentence), 1900):
-                    first_response_message = first_response_message or await message.channel.send(sentence[start : start + 1900])
+                    sent_message = await message.channel.send(
+                        sentence[start : start + 1900]
+                    )
+                    if first_response_message is None:
+                        first_response_message = sent_message
 
         response_message = first_response_message or message
         response_time = response_message.created_at or datetime.now(timezone.utc)

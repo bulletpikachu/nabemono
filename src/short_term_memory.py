@@ -135,7 +135,10 @@ class MemoryManager:
             for stored_message in self._messages.get(message.channel.id):
                 if stored_message.id == message.id:
                     for step in steps:
-                        stored_message.steps_dump.append(step.model_dump())
+                        if hasattr(step, "model_dump"):
+                            stored_message.steps_dump.append(step.model_dump())
+                        else:
+                            stored_message.steps_dump.append(step)
                     break
 
     """Return stored messages in chronological order.
