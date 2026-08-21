@@ -76,15 +76,18 @@ def _sanitize_step(step):
     return sanitized
 
 
-def _print_thought_summary(message):
+def _thought_summaries(message):
     summaries = [
         detail.get("summary")
         for detail in message.get("reasoning_details") or []
         if detail.get("type") == "reasoning.summary" and detail.get("summary")
     ]
     reasoning = message.get("reasoning")
-    thoughts = summaries or ([reasoning] if reasoning else [])
+    return summaries or ([reasoning] if reasoning else [])
 
+
+def _print_thought_summary(message):
+    thoughts = _thought_summaries(message)
     if thoughts:
         print("Thought summary:")
         for thought in thoughts:
@@ -235,6 +238,8 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
     output_tokens = 0
     thought_tokens = 0
     tool_tokens = 0
+    thought_signatures = []
+    tool_results = []
     completion = None
     output_text = ""
 
@@ -258,6 +263,7 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
         choices = completion.get("choices") or []
         response_message = choices[0].get("message", {}) if choices else {}
         _print_thought_summary(response_message)
+        thought_signatures.extend(_thought_summaries(response_message))
         output_text = response_message.get("content") or ""
         function_calls = response_message.get("tool_calls") or []
 
@@ -308,6 +314,11 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
             }
             history.append(function_result)
             all_new_steps.append(function_result)
+            tool_results.append({
+                "name": tool_call.name,
+                "arguments": tool_call.arguments,
+                "result": str(function_response),
+            })
 
     # ------- PARSING -------
     output = _parse_output_text(output_text)
@@ -335,6 +346,8 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
         "tool_tokens": tool_tokens,
         "total_tokens": input_tokens + output_tokens,
         "tool_steps": tool_steps,
+        "thought_signatures": thought_signatures,
+        "tool_results": tool_results,
     }
 
     return output, analytics

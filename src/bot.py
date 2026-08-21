@@ -21,6 +21,7 @@ from src.long_term_memory import LongTermMemory
 from src.memory_extractor import extract_memory
 from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
 import asyncio
+import json
 from datetime import datetime, timezone
 
 intents = discord.Intents.default()
@@ -185,6 +186,13 @@ async def memory_clear_user(interaction: discord.Interaction, username: str):
     )
 
 
+async def _send_detail(channel, heading, details):
+    prefix = f"{heading}\n"
+    chunk_size = 2000 - len(prefix)
+    for start in range(0, len(details), chunk_size):
+        await channel.send(prefix + details[start : start + chunk_size])
+
+
 @client.event
 async def on_message(message):
     # -------- ADD TO SHORT-TERM MEMORY --------
@@ -193,7 +201,8 @@ async def on_message(message):
     await response_memory.add_message(message)
 
     # -------- VERBAL COMMANDS --------
-    if message.reference and message.content.lower() == "info":
+    info_command = " ".join(message.content.lower().split())
+    if message.reference and info_command in {"info", "info -thought", "info -tool"}:
         if message.reference.resolved:
             replied_message = message.reference.resolved
         else:
@@ -206,6 +215,26 @@ async def on_message(message):
         record = analytics_store.find_by_message_id(message.reference.message_id)
         if not record:
             await message.channel.send("no metrics found for this message")
+            return
+        if info_command == "info -thought":
+            details = "\n\n---\n\n".join(record.thought_signatures)
+            await _send_detail(
+                message.channel,
+                f"thoughts for message #{record.message_id}",
+                details or "no thought signatures recorded",
+            )
+            return
+        if info_command == "info -tool":
+            details = json.dumps(
+                record.tool_results,
+                ensure_ascii=False,
+                indent=2,
+            )
+            await _send_detail(
+                message.channel,
+                f"tools for message #{record.message_id}",
+                details if record.tool_results else "no tool calls recorded",
+            )
             return
         content = (
             f"```Message #{record.message_id}\n"
@@ -264,41 +293,44 @@ async def on_message(message):
             response_memory,
             long_term_memories=long_term_memories,
         )
-        first_response_message = None
+        response_messages = []
         for sentence in sentences:
             if not sentence:
                 continue
             if len(sentence) <= 1900:
                 sent_message = await message.channel.send(sentence)
-                if first_response_message is None:
-                    first_response_message = sent_message
+                response_messages.append(sent_message)
             else:
                 for start in range(0, len(sentence), 1900):
                     sent_message = await message.channel.send(
                         sentence[start : start + 1900]
                     )
-                    if first_response_message is None:
-                        first_response_message = sent_message
+                    response_messages.append(sent_message)
 
-        response_message = first_response_message or message
-        response_time = response_message.created_at or datetime.now(timezone.utc)
         request_time = message.created_at or datetime.now(timezone.utc)
-        latency_ms = max(0, int((response_time - request_time).total_seconds() * 1000))
-        record = ResponseAnalytics(
-            message_id=response_message.id,
-            request_message_id=message.id,
-            channel_id=message.channel.id,
-            model=analytics_info["model"],
-            timestamp=response_time,
-            latency_ms=latency_ms,
-            input_tokens=analytics_info["input_tokens"],
-            output_tokens=analytics_info["output_tokens"],
-            thought_tokens=analytics_info["thought_tokens"],
-            tool_tokens=analytics_info["tool_tokens"],
-            total_tokens=analytics_info["total_tokens"],
-            tool_steps=analytics_info["tool_steps"],
-        )
-        analytics_store.append(record)
+        for response_message in response_messages or [message]:
+            response_time = response_message.created_at or datetime.now(timezone.utc)
+            latency_ms = max(
+                0,
+                int((response_time - request_time).total_seconds() * 1000),
+            )
+            record = ResponseAnalytics(
+                message_id=response_message.id,
+                request_message_id=message.id,
+                channel_id=message.channel.id,
+                model=analytics_info["model"],
+                timestamp=response_time,
+                latency_ms=latency_ms,
+                input_tokens=analytics_info["input_tokens"],
+                output_tokens=analytics_info["output_tokens"],
+                thought_tokens=analytics_info["thought_tokens"],
+                tool_tokens=analytics_info["tool_tokens"],
+                total_tokens=analytics_info["total_tokens"],
+                tool_steps=analytics_info["tool_steps"],
+                thought_signatures=analytics_info["thought_signatures"],
+                tool_results=analytics_info["tool_results"],
+            )
+            analytics_store.append(record)
 
     affection = await affection_classifier(message)
     update_affection(message.author.name, affection)

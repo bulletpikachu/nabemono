@@ -24,6 +24,12 @@ class ResponseAnalyticsTests(unittest.TestCase):
                 tool_tokens=10,
                 total_tokens=185,
                 tool_steps=2,
+                thought_signatures=["I should use the search tool."],
+                tool_results=[{
+                    "name": "web_search",
+                    "arguments": {"query": "test"},
+                    "result": '{"results": []}',
+                }],
             )
 
             store.append(record)
@@ -35,6 +41,11 @@ class ResponseAnalyticsTests(unittest.TestCase):
             self.assertEqual(record.model, loaded[0].model)
             self.assertEqual(record.total_tokens, loaded[0].total_tokens)
             self.assertEqual(record.timestamp, loaded[0].timestamp)
+            self.assertEqual(
+                record.thought_signatures,
+                loaded[0].thought_signatures,
+            )
+            self.assertEqual(record.tool_results, loaded[0].tool_results)
 
     def test_load_returns_sorted_by_message_id(self):
         with tempfile.TemporaryDirectory() as tmpdir:

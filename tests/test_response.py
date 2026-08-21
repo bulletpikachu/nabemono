@@ -59,13 +59,24 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
             mentions=[],
         )
 
-    def make_completion(self, content="done.", tool_calls=None):
+    def make_completion(
+        self,
+        content="done.",
+        tool_calls=None,
+        thought=None,
+    ):
+        reasoning_details = (
+            [{"type": "reasoning.summary", "summary": thought}]
+            if thought
+            else []
+        )
         return {
             "choices": [{
                 "message": {
                     "role": "assistant",
                     "content": content,
                     "tool_calls": tool_calls or [],
+                    "reasoning_details": reasoning_details,
                 },
             }],
             "usage": {
@@ -92,8 +103,15 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
                 }),
             },
         }
-        first = self.make_completion(content=None, tool_calls=[function_call])
-        second = self.make_completion(content="ok i'll remind you.")
+        first = self.make_completion(
+            content=None,
+            tool_calls=[function_call],
+            thought="I should create a reminder.",
+        )
+        second = self.make_completion(
+            content="ok i'll remind you.",
+            thought="The reminder was created.",
+        )
 
         with (
             patch("src.response.build_prompt", new=AsyncMock(return_value=(
@@ -116,6 +134,18 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(["ok i'll remind you"], output)
         self.assertEqual(1, analytics["tool_steps"])
+        self.assertEqual(
+            [
+                "I should create a reminder.",
+                "The reminder was created.",
+            ],
+            analytics["thought_signatures"],
+        )
+        self.assertEqual("reminder", analytics["tool_results"][0]["name"])
+        self.assertEqual(
+            "Reminder task created!",
+            analytics["tool_results"][0]["result"],
+        )
         self.assertEqual(2, request_completion.await_count)
         execute_tool_call.assert_awaited_once()
 

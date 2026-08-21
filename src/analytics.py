@@ -1,6 +1,6 @@
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -26,6 +26,8 @@ class ResponseAnalytics:
     total_tokens: int
 
     tool_steps: int              # Amount of steps that used a tool call
+    thought_signatures: list[str] = field(default_factory=list)
+    tool_results: list[dict] = field(default_factory=list)
 
 
 class ResponseAnalyticsStore:
@@ -97,6 +99,8 @@ class ResponseAnalyticsStore:
             "tool_tokens": analytics.tool_tokens,
             "total_tokens": analytics.total_tokens,
             "tool_steps": analytics.tool_steps,
+            "thought_signatures": analytics.thought_signatures,
+            "tool_results": analytics.tool_results,
         }
 
     @staticmethod
@@ -121,6 +125,8 @@ class ResponseAnalyticsStore:
             tool_tokens=int(data.get("tool_tokens", 0)),
             total_tokens=int(data.get("total_tokens", 0)),
             tool_steps=int(data.get("tool_steps", 0)),
+            thought_signatures=list(data.get("thought_signatures") or []),
+            tool_results=list(data.get("tool_results") or []),
         )
 
     @staticmethod
