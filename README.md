@@ -1,0 +1,34 @@
+# nabemono
+
+## Run with Docker
+
+Install Docker with the Compose plugin, then create the environment file:
+
+```sh
+cp .env.example .env
+```
+
+Fill in the tokens, API keys, channel ID, and model names in `.env`, then start
+the bot:
+
+```sh
+docker compose up -d --build
+docker compose logs -f nabemono
+```
+
+To deploy a new version:
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+Stop the bot with `docker compose down`. The `nabemono-data` volume retains
+long-term memory, affection state, analytics, and cached Discord images.
+The `model-cache` volume retains downloaded embedding models.
+
+To also delete all persisted bot data and model downloads, run:
+
+```sh
+docker compose down -v
+```

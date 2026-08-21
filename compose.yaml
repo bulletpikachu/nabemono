@@ -1,0 +1,19 @@
+services:
+  nabemono:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      AFFECTION_PATH: /app/data/affection.csv
+      IMAGE_CACHE_DIR: /app/data/images
+      MEMORY_DB_PATH: /app/data/memory.sqlite3
+      RESPONSE_ANALYTICS_PATH: /app/data/response_analytics.jsonl
+    volumes:
+      - nabemono-data:/app/data
+      - model-cache:/home/nabemono/.cache
+
+volumes:
+  nabemono-data:
+  model-cache:

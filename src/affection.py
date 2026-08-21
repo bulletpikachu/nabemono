@@ -1,9 +1,13 @@
 from pathlib import Path
 
-AFFECTION_FILE = Path("affection.csv")
+from src.config import AFFECTION_PATH
+
+
+AFFECTION_FILE = Path(AFFECTION_PATH)
 
 
 def ensure_affection_file():
+    AFFECTION_FILE.parent.mkdir(parents=True, exist_ok=True)
     AFFECTION_FILE.touch(exist_ok=True)
 
 
