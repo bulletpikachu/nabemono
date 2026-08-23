@@ -69,6 +69,7 @@ async def on_ready():
     await client.change_presence(status=discord.Status.online, activity=game)
 
     print(f"Logged in as {client.user}")
+    asyncio.create_task(_prepare_wikipedia())
 
 
 @client.tree.command(name="clear", description="clears nabemono's short term memory.")
@@ -357,6 +358,16 @@ async def on_message(message):
             print(f"[MEMORY STORED]: {memory_id} {extracted_memory['memory']}")
     except Exception as e:
         print(f"[MEMORY ERROR]: {e}")
+
+
+async def _prepare_wikipedia():
+    try:
+        from src.wikipedia import ensure_wikipedia
+
+        path = await ensure_wikipedia()
+        print(f"[WIKIPEDIA]: ready ({path})")
+    except Exception as error:
+        print(f"[WIKIPEDIA ERROR]: {error}")
 
 
 def run_bot():

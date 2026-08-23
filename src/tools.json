@@ -37,5 +37,50 @@
         },
         "required": ["query"]
     }
+},
+{
+    "type": "function",
+    "name": "visit_page",
+    "description": "Visit a web page and read its visible text. Use after web_search when a result's snippet is not enough.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "The http or https URL to visit"
+            }
+        },
+        "required": ["url"]
+    }
+},
+{
+    "type": "function",
+    "name": "wikipedia_search",
+    "description": "Search the local English Wikipedia dump for articles. Prefer this over web_search for general knowledge.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "The topic or article name to search for"
+            }
+        },
+        "required": ["query"]
+    }
+},
+{
+    "type": "function",
+    "name": "wikipedia_page",
+    "description": "Read a local Wikipedia article by title or path returned from wikipedia_search.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "description": "The article title or path to open"
+            }
+        },
+        "required": ["title"]
+    }
 }
 ]

@@ -165,6 +165,9 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
         tool_names = [tool["function"]["name"] for tool in openrouter_tools]
         self.assertIn("reminder", tool_names)
         self.assertIn("web_search", tool_names)
+        self.assertIn("visit_page", tool_names)
+        self.assertIn("wikipedia_search", tool_names)
+        self.assertIn("wikipedia_page", tool_names)
 
 
 if __name__ == "__main__":

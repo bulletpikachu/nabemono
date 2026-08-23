@@ -21,6 +21,18 @@ AFFECTION_PATH = os.getenv("AFFECTION_PATH", "affection.csv")
 BRAVE_API_KEY = os.getenv("BRAVE_API_KEY")
 BRAVE_MAX_RESULTS = int(os.getenv("BRAVE_MAX_RESULTS", "5"))
 BRAVE_TIMEOUT = float(os.getenv("BRAVE_TIMEOUT", "20"))
+VISIT_PAGE_TIMEOUT = float(os.getenv("VISIT_PAGE_TIMEOUT", "20"))
+VISIT_PAGE_MAX_CHARS = int(os.getenv("VISIT_PAGE_MAX_CHARS", "8000"))
+VISIT_PAGE_MAX_BYTES = int(os.getenv("VISIT_PAGE_MAX_BYTES", "1000000"))
+
+WIKIPEDIA_DIR = os.getenv("WIKIPEDIA_DIR", "data/wikipedia")
+WIKIPEDIA_INDEX_URL = os.getenv(
+    "WIKIPEDIA_INDEX_URL",
+    "https://lb.download.kiwix.org/zim/wikipedia/",
+)
+WIKIPEDIA_ZIM_PREFIX = os.getenv("WIKIPEDIA_ZIM_PREFIX", "wikipedia_en_all_mini")
+WIKIPEDIA_MAX_RESULTS = int(os.getenv("WIKIPEDIA_MAX_RESULTS", "5"))
+WIKIPEDIA_MAX_CHARS = int(os.getenv("WIKIPEDIA_MAX_CHARS", "8000"))
 
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
 RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analytics.jsonl")

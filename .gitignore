@@ -8,3 +8,6 @@ __pycache__/
 affection.csv
 memory.sqlite3
 response_analytics.jsonl
+*.zim
+*.zim.partial
+data/

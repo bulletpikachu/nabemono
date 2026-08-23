@@ -1,9 +1,19 @@
 import asyncio
 import json
+import re
+from html.parser import HTMLParser
+from urllib.parse import urlparse
 
 import aiohttp
 
-from src.config import BRAVE_API_KEY, BRAVE_MAX_RESULTS, BRAVE_TIMEOUT
+from src.config import (
+    BRAVE_API_KEY,
+    BRAVE_MAX_RESULTS,
+    BRAVE_TIMEOUT,
+    VISIT_PAGE_MAX_BYTES,
+    VISIT_PAGE_MAX_CHARS,
+    VISIT_PAGE_TIMEOUT,
+)
 
 SNIPPET_LIMIT = 300
 BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
@@ -90,11 +100,183 @@ async def web_search(original_message, query, time_range=None):
     return json.dumps(format_search_results(payload), ensure_ascii=False)
 
 
+class _HTMLTextExtractor(HTMLParser):
+    SKIP_TAGS = {
+        "script",
+        "style",
+        "noscript",
+        "svg",
+        "template",
+        "iframe",
+        "nav",
+        "footer",
+        "header",
+    }
+    BLOCK_TAGS = {
+        "p",
+        "div",
+        "br",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "li",
+        "tr",
+        "section",
+        "article",
+        "blockquote",
+        "pre",
+    }
+
+    def __init__(self):
+        super().__init__()
+        self._skip_depth = 0
+        self._in_title = False
+        self.title_parts = []
+        self.chunks = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        if tag == "title":
+            self._in_title = True
+        if tag in self.BLOCK_TAGS:
+            self.chunks.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP_TAGS and self._skip_depth:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth:
+            return
+        if tag == "title":
+            self._in_title = False
+        if tag in self.BLOCK_TAGS:
+            self.chunks.append("\n")
+
+    def handle_data(self, data):
+        if self._skip_depth:
+            return
+        text = data.strip()
+        if not text:
+            return
+        if self._in_title:
+            self.title_parts.append(text)
+        else:
+            self.chunks.append(text)
+
+
+def extract_page_text(html):
+    parser = _HTMLTextExtractor()
+    parser.feed(html or "")
+    title = " ".join(parser.title_parts).strip()
+    lines = [
+        re.sub(r"\s+", " ", line).strip()
+        for line in "".join(parser.chunks).splitlines()
+    ]
+    content = "\n".join(line for line in lines if line)
+    return title, content
+
+
+def format_page_contents(
+    url,
+    title,
+    content,
+    content_type="",
+    max_chars=VISIT_PAGE_MAX_CHARS,
+):
+    content = content or ""
+    truncated = len(content) > max_chars
+    if truncated:
+        content = content[:max_chars].rstrip() + "..."
+
+    summary = {
+        "url": url,
+        "title": title,
+        "content": content,
+    }
+    if content_type:
+        summary["content_type"] = content_type
+    if truncated:
+        summary["truncated"] = True
+    if not content:
+        summary["note"] = "no readable text found"
+    return summary
+
+
+def _normalize_url(url):
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("url must be an http or https address")
+    return parsed.geturl()
+
+
+def _page_text_from_body(body, content_type):
+    media_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if media_type in {"text/html", "application/xhtml+xml"} or (
+        not media_type and body.lstrip().startswith("<")
+    ):
+        return extract_page_text(body)
+    if media_type.startswith("text/") or media_type in {
+        "application/json",
+        "application/xml",
+        "application/javascript",
+    }:
+        return "", body.strip()
+    return "", ""
+
+
+async def visit_page(original_message, url):
+    print("[TOOL] visit_page")
+    url = _normalize_url(url)
+    headers = {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.1",
+        "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": "Mozilla/5.0 (compatible; nabemono/1.0)",
+    }
+    timeout = aiohttp.ClientTimeout(total=VISIT_PAGE_TIMEOUT)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.get(url, headers=headers, allow_redirects=True) as response:
+            response.raise_for_status()
+            final_url = str(response.url)
+            content_type = response.headers.get("Content-Type", "")
+            raw = await response.content.read(VISIT_PAGE_MAX_BYTES)
+            charset = response.charset or "utf-8"
+            body = raw.decode(charset, errors="replace")
+
+    title, content = _page_text_from_body(body, content_type)
+    return json.dumps(
+        format_page_contents(final_url, title, content, content_type),
+        ensure_ascii=False,
+    )
+
+
+async def wikipedia_search(original_message, query):
+    print("[TOOL] wikipedia_search")
+    from src.wikipedia import search_pages
+
+    return json.dumps(search_pages(query), ensure_ascii=False)
+
+
+async def wikipedia_page(original_message, title):
+    print("[TOOL] wikipedia_page")
+    from src.wikipedia import get_page
+
+    return json.dumps(get_page(title), ensure_ascii=False)
+
 
 # Map function names to implementations
 available_functions = {
     "reminder": reminder,
     "web_search": web_search,
+    "visit_page": visit_page,
+    "wikipedia_search": wikipedia_search,
+    "wikipedia_page": wikipedia_page,
 }
 
 async def execute_tool_call(original_message, tool_call):

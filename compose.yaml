@@ -10,6 +10,7 @@ services:
       IMAGE_CACHE_DIR: /app/data/images
       MEMORY_DB_PATH: /app/data/memory.sqlite3
       RESPONSE_ANALYTICS_PATH: /app/data/response_analytics.jsonl
+      WIKIPEDIA_DIR: /app/data/wikipedia
     volumes:
       - nabemono-data:/app/data
       - model-cache:/home/nabemono/.cache
