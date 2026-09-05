@@ -1,7 +1,8 @@
 import json
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from src.tools import (
     execute_tool_call,
@@ -175,6 +176,8 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
             )
 
         class FakeResponse:
+            status = 200
+            reason = "OK"
             url = "https://example.com/article"
             headers = {"Content-Type": "text/html; charset=utf-8"}
             charset = "utf-8"
@@ -222,6 +225,51 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("News", payload["title"])
         self.assertEqual("Spain won.", payload["content"])
 
+    async def test_http_error_returns_json_note_instead_of_raising(self):
+        class FakeResponse:
+            status = 403
+            reason = "Forbidden"
+            url = "https://usc.edu/academic-calendar/"
+            headers = {"Content-Type": "text/html"}
+
+            def raise_for_status(self):
+                raise AssertionError("HTTP errors should be returned to the model")
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def get(self, url, headers=None, allow_redirects=None):
+                return FakeResponse()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        tool_call = SimpleNamespace(
+            name="visit_page",
+            arguments={"url": "https://usc.edu/academic-calendar/"},
+        )
+
+        with (
+            patch("src.tools.aiohttp.ClientSession", FakeSession),
+            patch("builtins.print"),
+        ):
+            result = await execute_tool_call(SimpleNamespace(), tool_call)
+
+        payload = json.loads(result)
+        self.assertEqual("https://usc.edu/academic-calendar/", payload["url"])
+        self.assertEqual("HTTP 403 Forbidden", payload["error"])
+        self.assertIn("try a different URL", payload["note"])
+
     async def test_rejects_non_http_urls(self):
         tool_call = SimpleNamespace(
             name="visit_page",
@@ -230,6 +278,49 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(ValueError):
             await execute_tool_call(SimpleNamespace(), tool_call)
+
+
+class InterimMessageToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_execute_tool_call_sends_discord_message(self):
+        sent = SimpleNamespace(
+            id=555,
+            channel=SimpleNamespace(id=10),
+            created_at=datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc),
+        )
+        original_message = SimpleNamespace(
+            channel=SimpleNamespace(
+                id=10,
+                send=AsyncMock(return_value=sent),
+            ),
+        )
+        tool_call = SimpleNamespace(
+            name="interim_message",
+            arguments={"message": "let me search that up.."},
+        )
+
+        with patch("builtins.print"):
+            result = await execute_tool_call(original_message, tool_call)
+
+        payload = json.loads(result)
+        original_message.channel.send.assert_awaited_once_with(
+            "let me search that up..",
+        )
+        self.assertEqual("sent", payload["status"])
+        self.assertEqual(555, payload["message_id"])
+        self.assertEqual(10, payload["channel_id"])
+        self.assertEqual(
+            "2026-09-01T12:00:00+00:00",
+            payload["created_at"],
+        )
+
+    async def test_rejects_empty_message(self):
+        tool_call = SimpleNamespace(
+            name="interim_message",
+            arguments={"message": "   "},
+        )
+
+        with self.assertRaises(ValueError):
+            await execute_tool_call(SimpleNamespace(channel=SimpleNamespace()), tool_call)
 
 
 if __name__ == "__main__":

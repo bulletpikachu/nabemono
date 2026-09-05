@@ -46,6 +46,7 @@ class ResponseAnalyticsTests(unittest.TestCase):
                 loaded[0].thought_signatures,
             )
             self.assertEqual(record.tool_results, loaded[0].tool_results)
+            self.assertFalse(loaded[0].is_interim)
 
     def test_load_returns_sorted_by_message_id(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -136,6 +137,45 @@ class ResponseAnalyticsTests(unittest.TestCase):
             self.assertEqual(2, len(lines))
             self.assertIn('"message_id": 10', lines[0])
             self.assertIn('"message_id": 20', lines[1])
+
+    def test_is_interim_round_trips_and_defaults_false(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "response-analytics.jsonl"
+            store = ResponseAnalyticsStore(path)
+            record = ResponseAnalytics(
+                message_id=30,
+                request_message_id=200,
+                channel_id=1,
+                model="gemini",
+                timestamp=datetime(2026, 7, 21, 12, 2, 0, tzinfo=timezone.utc),
+                latency_ms=50,
+                input_tokens=20,
+                output_tokens=5,
+                thought_tokens=2,
+                tool_tokens=0,
+                total_tokens=27,
+                tool_steps=1,
+                is_interim=True,
+            )
+
+            store.append(record)
+            loaded = store.find_by_message_id(30)
+
+            self.assertIsNotNone(loaded)
+            self.assertTrue(loaded.is_interim)
+            self.assertIn('"is_interim": true', path.read_text(encoding="utf-8"))
+
+            path.write_text(
+                '{"message_id": 31, "request_message_id": 200, "channel_id": 1, '
+                '"model": "gemini", "timestamp": "2026-07-21T12:03:00+00:00", '
+                '"latency_ms": 10, "input_tokens": 1, "output_tokens": 1, '
+                '"thought_tokens": 0, "tool_tokens": 0, "total_tokens": 2, '
+                '"tool_steps": 0}\n',
+                encoding="utf-8",
+            )
+            legacy = store.find_by_message_id(31)
+            self.assertIsNotNone(legacy)
+            self.assertFalse(legacy.is_interim)
 
 
 if __name__ == "__main__":

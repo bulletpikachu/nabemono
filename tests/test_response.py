@@ -1,10 +1,22 @@
+import base64
 import json
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from src.response import _openrouter_tools, _sanitize_step, get_response
+from google.genai import types
+
+from src.response import (
+    _google_response_to_completion,
+    _google_tools,
+    _history_to_google,
+    _history_to_openrouter,
+    _openrouter_tools,
+    _request_completion,
+    _sanitize_step,
+    get_response,
+)
 from src.short_term_memory import MemoryManager
 
 
@@ -164,10 +176,375 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
         openrouter_tools = _openrouter_tools()
         tool_names = [tool["function"]["name"] for tool in openrouter_tools]
         self.assertIn("reminder", tool_names)
+        self.assertIn("interim_message", tool_names)
         self.assertIn("web_search", tool_names)
         self.assertIn("visit_page", tool_names)
         self.assertIn("wikipedia_search", tool_names)
         self.assertIn("wikipedia_page", tool_names)
+
+    async def test_interim_message_is_collected_in_analytics(self):
+        sent = SimpleNamespace(
+            id=555,
+            channel=SimpleNamespace(id=10),
+            created_at=datetime(2026, 1, 1, 0, 0, 1, tzinfo=timezone.utc),
+        )
+        message = self.make_message()
+        message.channel.send = AsyncMock(return_value=sent)
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+
+        first = self.make_completion(
+            content=None,
+            tool_calls=[{
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "interim_message",
+                    "arguments": json.dumps({
+                        "message": "let me search that up..",
+                    }),
+                },
+            }],
+            thought="I should tell them I'm looking it up.",
+        )
+        second = self.make_completion(
+            content="spain won.",
+            thought="I found the answer.",
+        )
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=(
+                "system",
+                [{
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": "bushima: Who won the world cup?"}],
+                }],
+            ))),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(side_effect=[first, second]),
+            ),
+        ):
+            output, analytics = await get_response(message, memory=memory)
+
+        self.assertEqual(["spain won"], output)
+        self.assertEqual(1, analytics["tool_steps"])
+        self.assertEqual("interim_message", analytics["tool_results"][0]["name"])
+        self.assertEqual(1, len(analytics["interim_messages"]))
+        self.assertEqual(555, analytics["interim_messages"][0]["message_id"])
+        self.assertEqual(
+            "2026-01-01T00:00:01+00:00",
+            analytics["interim_messages"][0]["created_at"],
+        )
+        message.channel.send.assert_awaited_once_with("let me search that up..")
+
+    async def test_tool_error_is_json_and_continues_the_turn(self):
+        message = self.make_message()
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+
+        first = self.make_completion(
+            content=None,
+            tool_calls=[{
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "visit_page",
+                    "arguments": json.dumps({
+                        "url": "https://usc.edu/academic-calendar/",
+                    }),
+                },
+            }],
+        )
+        second = self.make_completion(
+            content="that page blocked me, let me try another source.",
+        )
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=(
+                "system",
+                [{
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": "bushima: what's USC's next academic break?"}],
+                }],
+            ))),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(side_effect=[first, second]),
+            ) as request_completion,
+            patch(
+                "src.response.execute_tool_call",
+                new=AsyncMock(side_effect=RuntimeError(
+                    "403, message='Forbidden', url='https://usc.edu/academic-calendar/'"
+                )),
+            ),
+        ):
+            output, analytics = await get_response(message, memory=memory)
+
+        self.assertEqual(
+            ["that page blocked me, let me try another source"],
+            output,
+        )
+        result = json.loads(analytics["tool_results"][0]["result"])
+        self.assertEqual("visit_page", result["tool"])
+        self.assertIn("403", result["error"])
+        self.assertIn("try a different", result["note"])
+
+        followup_history = request_completion.call_args_list[1].args[1]
+        tool_result = next(
+            step for step in followup_history if step.get("type") == "function_result"
+        )
+        self.assertEqual("visit_page", tool_result["name"])
+        self.assertEqual("call_1", tool_result["call_id"])
+        self.assertEqual(result, json.loads(tool_result["result"][0]["text"]))
+
+        openrouter_messages = _history_to_openrouter(followup_history)
+        tool_message = next(
+            item for item in openrouter_messages if item.get("role") == "tool"
+        )
+        self.assertEqual("call_1", tool_message["tool_call_id"])
+        self.assertEqual("visit_page", tool_message["name"])
+        self.assertEqual(analytics["tool_results"][0]["result"], tool_message["content"])
+
+
+class GoogleProviderTests(unittest.IsolatedAsyncioTestCase):
+    def test_google_tools_include_custom_functions(self):
+        tool_names = [
+            declaration.name
+            for tool in _google_tools()
+            for declaration in tool.function_declarations
+        ]
+        self.assertIn("reminder", tool_names)
+        self.assertIn("interim_message", tool_names)
+        self.assertIn("web_search", tool_names)
+        self.assertIn("visit_page", tool_names)
+
+    def test_history_to_google_preserves_thought_signatures_and_json_results(self):
+        signature = base64.b64encode(b"sig-bytes").decode("ascii")
+        history = [
+            {
+                "type": "user_input",
+                "content": [{"type": "text", "text": "bushima: next usc break?"}],
+            },
+            {
+                "type": "thought",
+                "summary": [{"type": "text", "text": "look it up"}],
+                "signature": signature,
+            },
+            {
+                "type": "function_call",
+                "id": "call_1",
+                "name": "visit_page",
+                "arguments": {"url": "https://usc.edu/academic-calendar/"},
+                "thought_signature": signature,
+            },
+            {
+                "type": "function_result",
+                "name": "visit_page",
+                "call_id": "call_1",
+                "result": [{
+                    "type": "text",
+                    "text": json.dumps({
+                        "url": "https://usc.edu/academic-calendar/",
+                        "error": "HTTP 403 Forbidden",
+                    }),
+                }],
+            },
+            {
+                "type": "assistant_message",
+                "content": [{"type": "text", "text": "that page blocked me"}],
+            },
+        ]
+
+        contents = _history_to_google(history)
+
+        self.assertEqual("user", contents[0].role)
+        self.assertEqual("bushima: next usc break?", contents[0].parts[0].text)
+        self.assertEqual("model", contents[1].role)
+        self.assertTrue(contents[1].parts[0].thought)
+        self.assertEqual(b"sig-bytes", contents[1].parts[0].thought_signature)
+        self.assertEqual("visit_page", contents[1].parts[1].function_call.name)
+        self.assertEqual(b"sig-bytes", contents[1].parts[1].thought_signature)
+        self.assertEqual("user", contents[2].role)
+        self.assertEqual("visit_page", contents[2].parts[0].function_response.name)
+        self.assertEqual("call_1", contents[2].parts[0].function_response.id)
+        self.assertEqual(
+            "HTTP 403 Forbidden",
+            contents[2].parts[0].function_response.response["error"],
+        )
+        self.assertEqual("model", contents[3].role)
+        self.assertEqual("that page blocked me", contents[3].parts[0].text)
+
+    def test_google_response_to_completion_extracts_tools_and_thoughts(self):
+        signature = b"sig-bytes"
+        response = SimpleNamespace(
+            model_version="gemini-2.5-flash",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=11,
+                candidates_token_count=4,
+                thoughts_token_count=3,
+            ),
+            candidates=[SimpleNamespace(
+                content=SimpleNamespace(parts=[
+                    types.Part(text="I should visit the calendar.", thought=True),
+                    types.Part(
+                        function_call=types.FunctionCall(
+                            id="call_1",
+                            name="visit_page",
+                            args={"url": "https://usc.edu/academic-calendar/"},
+                        ),
+                        thought_signature=signature,
+                    ),
+                ]),
+            )],
+        )
+
+        completion = _google_response_to_completion(response)
+        message = completion["choices"][0]["message"]
+
+        self.assertEqual("gemini-2.5-flash", completion["model"])
+        self.assertEqual(11, completion["usage"]["prompt_tokens"])
+        self.assertEqual(3, completion["usage"]["completion_tokens_details"]["reasoning_tokens"])
+        self.assertEqual(
+            "I should visit the calendar.",
+            message["reasoning_details"][0]["summary"],
+        )
+        self.assertEqual("visit_page", message["tool_calls"][0]["function"]["name"])
+        self.assertEqual(
+            base64.b64encode(signature).decode("ascii"),
+            message["tool_calls"][0]["thought_signature"],
+        )
+
+    async def test_request_completion_uses_google_by_default(self):
+        with (
+            patch("src.response.RESPONSE_PROVIDER", "google"),
+            patch(
+                "src.response._request_google",
+                new=AsyncMock(return_value={"choices": []}),
+            ) as request_google,
+            patch(
+                "src.response._request_openrouter",
+                new=AsyncMock(),
+            ) as request_openrouter,
+        ):
+            await _request_completion("system", [])
+
+        request_google.assert_awaited_once()
+        request_openrouter.assert_not_called()
+
+    async def test_request_completion_can_switch_to_openrouter(self):
+        with (
+            patch("src.response.RESPONSE_PROVIDER", "openrouter"),
+            patch(
+                "src.response._request_google",
+                new=AsyncMock(),
+            ) as request_google,
+            patch(
+                "src.response._request_openrouter",
+                new=AsyncMock(return_value={"choices": []}),
+            ) as request_openrouter,
+        ):
+            await _request_completion("system", [])
+
+        request_openrouter.assert_awaited_once()
+        request_google.assert_not_called()
+
+    async def test_get_response_dumps_thought_parts_for_google_replay(self):
+        message = SimpleNamespace(
+            id=100,
+            attachments=[],
+            author=SimpleNamespace(id=1, name="bushima"),
+            channel=SimpleNamespace(id=10),
+            content="next break?",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            mentions=[],
+        )
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+
+        first = {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "web_search",
+                            "arguments": json.dumps({"query": "usc break"}),
+                        },
+                        "thought_signature": "abc",
+                    }],
+                    "reasoning_details": [{
+                        "type": "reasoning.summary",
+                        "summary": "look it up",
+                    }],
+                    "thought_parts": [{
+                        "text": "look it up",
+                        "thought_signature": "abc",
+                    }],
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            },
+            "model": "gemini-2.5-flash",
+        }
+        second = {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "labor day.",
+                    "tool_calls": [],
+                    "reasoning_details": [],
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "completion_tokens_details": {"reasoning_tokens": 0},
+            },
+            "model": "gemini-2.5-flash",
+        }
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=(
+                "system",
+                [{
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": "bushima: next break?"}],
+                }],
+            ))),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(side_effect=[first, second]),
+            ),
+            patch(
+                "src.response.execute_tool_call",
+                new=AsyncMock(return_value='{"results": []}'),
+            ),
+        ):
+            output, analytics = await get_response(message, memory=memory)
+
+        self.assertEqual(["labor day"], output)
+        stored = memory.get_messages(message.channel.id)[0]
+        step_types = [step["type"] for step in stored.steps_dump]
+        self.assertEqual(
+            [
+                "user_input",
+                "thought",
+                "function_call",
+                "function_result",
+                "assistant_message",
+            ],
+            step_types,
+        )
+        self.assertEqual("abc", stored.steps_dump[1]["signature"])
+        self.assertEqual("abc", stored.steps_dump[2]["thought_signature"])
+        self.assertEqual("look it up", analytics["thought_signatures"][0])
 
 
 if __name__ == "__main__":

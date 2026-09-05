@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -43,6 +44,30 @@ async def reminder(original_message, seconds, reminder_message):
             )
         )
     return f"Reminder task created for {original_message.author.name} in {seconds} seconds with message: '{reminder_message}'"
+
+
+async def interim_message(original_message, message):
+    print("[TOOL] interim_message")
+    text = (message or "").strip()
+    if not text:
+        raise ValueError("message must not be empty")
+    if len(text) > 1900:
+        text = text[:1900]
+
+    sent = await original_message.channel.send(text)
+    created_at = sent.created_at or datetime.now(timezone.utc)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+
+    return json.dumps(
+        {
+            "status": "sent",
+            "message_id": sent.id,
+            "channel_id": original_message.channel.id,
+            "created_at": created_at.isoformat(),
+        },
+        ensure_ascii=False,
+    )
 
 
 def _trim_snippet(content):
@@ -242,8 +267,18 @@ async def visit_page(original_message, url):
     timeout = aiohttp.ClientTimeout(total=VISIT_PAGE_TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(url, headers=headers, allow_redirects=True) as response:
-            response.raise_for_status()
             final_url = str(response.url)
+            if response.status >= 400:
+                reason = (response.reason or "").strip()
+                print(f"[TOOL] visit_page HTTP {response.status} {final_url}")
+                return json.dumps(
+                    {
+                        "url": final_url,
+                        "error": f"HTTP {response.status}{f' {reason}' if reason else ''}",
+                        "note": "the page refused or failed the request. try a different URL.",
+                    },
+                    ensure_ascii=False,
+                )
             content_type = response.headers.get("Content-Type", "")
             raw = await response.content.read(VISIT_PAGE_MAX_BYTES)
             charset = response.charset or "utf-8"
@@ -273,6 +308,7 @@ async def wikipedia_page(original_message, title):
 # Map function names to implementations
 available_functions = {
     "reminder": reminder,
+    "interim_message": interim_message,
     "web_search": web_search,
     "visit_page": visit_page,
     "wikipedia_search": wikipedia_search,

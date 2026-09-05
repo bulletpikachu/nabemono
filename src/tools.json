@@ -17,6 +17,21 @@
         },
         "required": ["seconds", "reminder_message"]
         }
+    },
+{
+    "type": "function",
+    "name": "interim_message",
+    "description": "Send a short Discord message to the user before continuing with other tools. Use this to acknowledge a lookup or longer task, such as 'let me search that up..'. Call this before other tools in the same turn. Do not use this for the final answer.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "message": {
+                "type": "string",
+                "description": "The short message to send immediately"
+            }
+        },
+        "required": ["message"]
+    }
 },
 {
     "type": "function",

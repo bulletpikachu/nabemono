@@ -46,6 +46,52 @@ OWNER_ID = 373690298855063553
 def is_owner(user):
     return user.id == OWNER_ID
 
+
+def _analytics_timestamp(value):
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    return datetime.now(timezone.utc)
+
+
+def _store_response_analytics(
+    message_id,
+    response_time,
+    request_message,
+    analytics_info,
+    is_interim=False,
+):
+    request_time = request_message.created_at or datetime.now(timezone.utc)
+    latency_ms = max(
+        0,
+        int((response_time - request_time).total_seconds() * 1000),
+    )
+    record = ResponseAnalytics(
+        message_id=message_id,
+        request_message_id=request_message.id,
+        channel_id=request_message.channel.id,
+        model=analytics_info["model"],
+        timestamp=response_time,
+        latency_ms=latency_ms,
+        input_tokens=analytics_info["input_tokens"],
+        output_tokens=analytics_info["output_tokens"],
+        thought_tokens=analytics_info["thought_tokens"],
+        tool_tokens=analytics_info["tool_tokens"],
+        total_tokens=analytics_info["total_tokens"],
+        tool_steps=analytics_info["tool_steps"],
+        thought_signatures=analytics_info["thought_signatures"],
+        tool_results=analytics_info["tool_results"],
+        is_interim=is_interim,
+    )
+    analytics_store.append(record)
+
+
 async def reminder_task(channel, user, seconds, reminder_text = "Test"):
     await asyncio.sleep(seconds)
 
@@ -137,6 +183,7 @@ async def analytics(interaction: discord.Interaction, limit: int = 5):
         lines.append(
             f"#{record.message_id} req={record.request_message_id} model={record.model} "
             f"tok={record.total_tokens} latency={record.latency_ms}ms"
+            f"{' interim' if record.is_interim else ''}"
         )
 
     await interaction.response.send_message("\n".join(lines))
@@ -239,6 +286,7 @@ async def on_message(message):
             return
         content = (
             f"```Message #{record.message_id}\n"
+            f"{'Interim: yes\n' if record.is_interim else ''}"
             f"Requested by #{record.request_message_id}\n"
             f"Completed by {record.model}\n\n"
             f"Input: {record.input_tokens}\n"
@@ -294,6 +342,14 @@ async def on_message(message):
             response_memory,
             long_term_memories=long_term_memories,
         )
+        for interim in analytics_info.get("interim_messages") or []:
+            _store_response_analytics(
+                int(interim["message_id"]),
+                _analytics_timestamp(interim.get("created_at")),
+                message,
+                analytics_info,
+                is_interim=True,
+            )
         response_messages = []
         for sentence in sentences:
             if not sentence:
@@ -308,30 +364,21 @@ async def on_message(message):
                     )
                     response_messages.append(sent_message)
 
-        request_time = message.created_at or datetime.now(timezone.utc)
-        for response_message in response_messages or [message]:
-            response_time = response_message.created_at or datetime.now(timezone.utc)
-            latency_ms = max(
-                0,
-                int((response_time - request_time).total_seconds() * 1000),
+        if response_messages:
+            for response_message in response_messages:
+                _store_response_analytics(
+                    response_message.id,
+                    response_message.created_at or datetime.now(timezone.utc),
+                    message,
+                    analytics_info,
+                )
+        elif not analytics_info.get("interim_messages"):
+            _store_response_analytics(
+                message.id,
+                datetime.now(timezone.utc),
+                message,
+                analytics_info,
             )
-            record = ResponseAnalytics(
-                message_id=response_message.id,
-                request_message_id=message.id,
-                channel_id=message.channel.id,
-                model=analytics_info["model"],
-                timestamp=response_time,
-                latency_ms=latency_ms,
-                input_tokens=analytics_info["input_tokens"],
-                output_tokens=analytics_info["output_tokens"],
-                thought_tokens=analytics_info["thought_tokens"],
-                tool_tokens=analytics_info["tool_tokens"],
-                total_tokens=analytics_info["total_tokens"],
-                tool_steps=analytics_info["tool_steps"],
-                thought_signatures=analytics_info["thought_signatures"],
-                tool_results=analytics_info["tool_results"],
-            )
-            analytics_store.append(record)
 
     affection = await affection_classifier(message)
     update_affection(message.author.name, affection)

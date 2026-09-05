@@ -28,6 +28,7 @@ class ResponseAnalytics:
     tool_steps: int              # Amount of steps that used a tool call
     thought_signatures: list[str] = field(default_factory=list)
     tool_results: list[dict] = field(default_factory=list)
+    is_interim: bool = False     # True when this Discord message was sent mid-turn via interim_message
 
 
 class ResponseAnalyticsStore:
@@ -101,6 +102,7 @@ class ResponseAnalyticsStore:
             "tool_steps": analytics.tool_steps,
             "thought_signatures": analytics.thought_signatures,
             "tool_results": analytics.tool_results,
+            "is_interim": analytics.is_interim,
         }
 
     @staticmethod
@@ -127,6 +129,7 @@ class ResponseAnalyticsStore:
             tool_steps=int(data.get("tool_steps", 0)),
             thought_signatures=list(data.get("thought_signatures") or []),
             tool_results=list(data.get("tool_results") or []),
+            is_interim=bool(data.get("is_interim", False)),
         )
 
     @staticmethod
