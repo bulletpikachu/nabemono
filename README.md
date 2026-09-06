@@ -16,6 +16,13 @@ docker compose up -d --build
 docker compose logs -f nabemono
 ```
 
+### YouTube authentication
+
+To play videos that require YouTube sign-in, mount a Netscape-format
+`cookies.txt` deployment secret as a file and set `YTDLP_COOKIE_FILE` to that
+file's path inside the container. Do not commit the cookies file or put its
+contents directly in an environment variable.
+
 To deploy a new version:
 
 ```sh
