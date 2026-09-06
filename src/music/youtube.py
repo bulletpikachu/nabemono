@@ -106,7 +106,7 @@ def discover_youtube_tracks(url: str) -> YoutubeSelection:
         "ignoreerrors": True,
         "playlistend": MAX_PLAYLIST_TRACKS if playlist else 1,
         "extractor_args": {
-            "youtube": {"player_client": ["default", "web_embedded"]}
+            "youtube": {"player_client": ["web_embedded"]}
         },
         **youtube_cookie_options(),
     }
@@ -160,7 +160,7 @@ def resolve_youtube_audio(
         "quiet": True,
         "no_warnings": True,
         "extractor_args": {
-            "youtube": {"player_client": ["default", "web_embedded"]}
+            "youtube": {"player_client": ["web_embedded"]}
         },
         **youtube_cookie_options(),
     }

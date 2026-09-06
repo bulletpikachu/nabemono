@@ -8,4 +8,4 @@ fastembed
 numpy
 libzim
 imageio-ffmpeg
-yt-dlp
+yt-dlp[default]

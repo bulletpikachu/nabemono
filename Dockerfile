@@ -7,8 +7,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y libgomp1 \
+    && apt-get install --no-install-recommends -y ca-certificates curl libgomp1 unzip \
     && rm -rf /var/lib/apt/lists/*
+
+RUN curl --fail --location --silent --show-error https://deno.land/install.sh \
+    | DENO_INSTALL=/usr/local sh \
+    && deno --version
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
