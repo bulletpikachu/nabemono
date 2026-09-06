@@ -19,12 +19,9 @@ docker compose logs -f nabemono
 ### YouTube authentication
 
 To play videos that require YouTube sign-in, mount a Netscape-format
-`cookies.txt` deployment secret as a file. The provided Compose configuration
-mounts `./secrets/cookies.txt` read-only at `/secrets/cookies.txt`, then copies
-it to `/app/data/youtube-cookies.txt` when the container starts. `yt-dlp` uses
-the writable copy to refresh its session without modifying the original
-secret. Do not commit the cookies file or put its contents directly in an
-environment variable.
+`cookies.txt` deployment secret as a file and set `YTDLP_COOKIE_FILE` to that
+file's path inside the container. Do not commit the cookies file or put its
+contents directly in an environment variable.
 
 To deploy a new version:
 

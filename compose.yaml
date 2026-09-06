@@ -11,8 +11,6 @@ services:
       MEMORY_DB_PATH: /app/data/memory.sqlite3
       RESPONSE_ANALYTICS_PATH: /app/data/response_analytics.jsonl
       WIKIPEDIA_DIR: /app/data/wikipedia
-      YTDLP_COOKIE_SOURCE: /secrets/cookies.txt
-      YTDLP_COOKIE_FILE: /app/data/youtube-cookies.txt
     volumes:
       - nabemono-data:/app/data
       - model-cache:/home/nabemono/.cache

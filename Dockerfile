@@ -18,9 +18,7 @@ RUN useradd --create-home --uid 10001 nabemono \
     && chown nabemono:nabemono /app/data
 
 COPY --chown=nabemono:nabemono . .
-RUN chmod 755 /app/docker-entrypoint.sh
 
 USER nabemono
 
-ENTRYPOINT ["/app/docker-entrypoint.sh"]
 CMD ["python", "-m", "src.main"]
