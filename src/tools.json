@@ -97,29 +97,5 @@
         },
         "required": ["title"]
     }
-},
-{
-    "type": "function",
-    "name": "music_queue",
-    "description": "Inspect the current song and upcoming music queue for this Discord server. Use this before choosing music that should fit the current queue or mood.",
-    "parameters": {
-        "type": "object",
-        "properties": {}
-    }
-},
-{
-    "type": "function",
-    "name": "music_play",
-    "description": "Play or queue a direct HTTPS YouTube video or playlist URL in the requesting user's voice channel. This accepts URLs only, not search text. When asked to choose a fitting song, first call music_queue, then use web_search to find a direct YouTube URL, then call music_play.",
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "url": {
-                "type": "string",
-                "description": "A direct HTTPS youtube.com, music.youtube.com, or youtu.be video or playlist URL"
-            }
-        },
-        "required": ["url"]
-    }
 }
 ]
