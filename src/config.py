@@ -37,6 +37,7 @@ WIKIPEDIA_MAX_CHARS = int(os.getenv("WIKIPEDIA_MAX_CHARS", "8000"))
 
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
 RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analytics.jsonl")
+MUSIC_TELEMETRY_PATH = os.getenv("MUSIC_TELEMETRY_PATH", "music_telemetry.sqlite3")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")

@@ -9,6 +9,7 @@ services:
       AFFECTION_PATH: /app/data/affection.csv
       IMAGE_CACHE_DIR: /app/data/images
       MEMORY_DB_PATH: /app/data/memory.sqlite3
+      MUSIC_TELEMETRY_PATH: /app/data/music_telemetry.sqlite3
       RESPONSE_ANALYTICS_PATH: /app/data/response_analytics.jsonl
       WIKIPEDIA_DIR: /app/data/wikipedia
     volumes:

@@ -24,8 +24,8 @@ docker compose up -d --build
 ```
 
 Stop the bot with `docker compose down`. The `nabemono-data` volume retains
-long-term memory, affection state, analytics, cached Discord images, and the
-local Wikipedia ZIM. The first start downloads
+long-term memory, affection state, analytics, music telemetry, cached Discord
+images, and the local Wikipedia ZIM. The first start downloads
 `wikipedia_en_all_mini` (about 12 GB) from Kiwix if it is not already present.
 Set `WIKIPEDIA_ZIM_PREFIX` to choose a different dump, such as
 `wikipedia_en_all_nopic`.
