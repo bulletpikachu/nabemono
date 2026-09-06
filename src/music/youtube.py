@@ -198,6 +198,7 @@ def resolve_youtube_audio(
 
 def build_ffmpeg_before_options(headers: dict[str, str]) -> str:
     arguments = [
+        "-4",
         "-reconnect",
         "1",
         "-reconnect_streamed",

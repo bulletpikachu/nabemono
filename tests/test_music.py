@@ -132,6 +132,7 @@ class FfmpegOptionsTests(unittest.TestCase):
         )
         arguments = shlex.split(options)
 
+        self.assertIn("-4", arguments)
         self.assertEqual(
             arguments[arguments.index("-user_agent") + 1],
             "Mozilla/5.0 Test",
