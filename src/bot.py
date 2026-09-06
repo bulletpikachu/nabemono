@@ -20,6 +20,7 @@ from src.affection import affection_check, get_affection, set_affection, update_
 from src.long_term_memory import LongTermMemory
 from src.memory_extractor import extract_memory
 from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
+from src.music.commands import register_music_commands
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -30,6 +31,7 @@ intents.message_content = True
 client = commands.Bot(
     command_prefix="!",
     intents=intents)
+register_music_commands(client)
 
 response_memory = MemoryManager(max_messages=10)
 analytics_store = ResponseAnalyticsStore()

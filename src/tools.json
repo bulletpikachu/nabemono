@@ -97,5 +97,50 @@
         },
         "required": ["title"]
     }
+},
+{
+    "type": "function",
+    "name": "music_queue",
+    "description": "Inspect the current song and upcoming music queue for this Discord server. Use this before choosing music that should fit the current queue or mood.",
+    "parameters": {
+        "type": "object",
+        "properties": {}
+    }
+},
+{
+    "type": "function",
+    "name": "youtube_search",
+    "description": "Search YouTube directly through yt-dlp and return playable video titles, durations, and direct YouTube URLs. Use this instead of web_search when selecting music, then pass a result URL to music_play.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Song title, artist, album, or music search query"
+            },
+            "max_results": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10,
+                "description": "Maximum number of YouTube results to return (default 5)"
+            }
+        },
+        "required": ["query"]
+    }
+},
+{
+    "type": "function",
+    "name": "music_play",
+    "description": "Play or queue a direct HTTPS YouTube video or playlist URL in the requesting user's voice channel. This accepts URLs only, not search text. When asked to choose a fitting song, first call music_queue, then use youtube_search to find a direct YouTube URL, then call music_play.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "A direct HTTPS youtube.com, music.youtube.com, or youtu.be video or playlist URL"
+            }
+        },
+        "required": ["url"]
+    }
 }
 ]
