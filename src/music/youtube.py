@@ -105,6 +105,9 @@ def discover_youtube_tracks(url: str) -> YoutubeSelection:
         "noplaylist": not playlist,
         "ignoreerrors": True,
         "playlistend": MAX_PLAYLIST_TRACKS if playlist else 1,
+        "extractor_args": {
+            "youtube": {"player_client": ["default", "web_embedded"]}
+        },
         **youtube_cookie_options(),
     }
     with yt_dlp.YoutubeDL(options) as downloader:
@@ -156,6 +159,9 @@ def resolve_youtube_audio(
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "extractor_args": {
+            "youtube": {"player_client": ["default", "web_embedded"]}
+        },
         **youtube_cookie_options(),
     }
     with yt_dlp.YoutubeDL(options) as downloader:
