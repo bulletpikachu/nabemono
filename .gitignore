@@ -5,8 +5,6 @@ __pycache__/
 .DS_Store
 .cache/
 
-/secrets/*
-
 affection.csv
 memory.sqlite3
 response_analytics.jsonl

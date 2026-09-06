@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import re
 import shlex
 from urllib.parse import parse_qs, urlparse
@@ -19,14 +18,6 @@ YOUTUBE_HOSTS = {
 HTTP_HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 MAX_PLAYLIST_TRACKS = 100
 YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
-
-
-def youtube_cookie_options() -> dict[str, str]:
-    """Return yt-dlp cookie configuration when a cookie file is configured."""
-    cookie_file = os.environ.get("YTDLP_COOKIE_FILE", "").strip()
-    if not cookie_file:
-        return {}
-    return {"cookiefile": os.path.expanduser(cookie_file)}
 
 
 def is_youtube_url(value: str) -> bool:
@@ -105,7 +96,6 @@ def discover_youtube_tracks(url: str) -> YoutubeSelection:
         "noplaylist": not playlist,
         "ignoreerrors": True,
         "playlistend": MAX_PLAYLIST_TRACKS if playlist else 1,
-        **youtube_cookie_options(),
     }
     with yt_dlp.YoutubeDL(options) as downloader:
         info = downloader.extract_info(url, download=False)
@@ -156,7 +146,6 @@ def resolve_youtube_audio(
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
-        **youtube_cookie_options(),
     }
     with yt_dlp.YoutubeDL(options) as downloader:
         info = downloader.extract_info(url, download=False)
