@@ -14,7 +14,6 @@ services:
     volumes:
       - nabemono-data:/app/data
       - model-cache:/home/nabemono/.cache
-      - ./secrets:/secrets:ro
 
 volumes:
   nabemono-data:
