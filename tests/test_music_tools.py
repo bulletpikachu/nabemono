@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from src.music.models import EnqueueResult, Track, YoutubeSelection
-from src.music.tools import music_play, music_queue
+from src.music.tools import music_play, music_queue, youtube_search
 from src.tools import available_functions, execute_tool_call
 
 
@@ -132,10 +132,40 @@ class MusicPlayToolTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+class YouTubeSearchToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_returns_youtube_search_results_with_urls(self):
+        tracks = [
+            Track(
+                url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                title="Never Gonna Give You Up",
+                duration=213,
+            )
+        ]
+        with patch(
+            "src.music.tools.search_youtube_tracks",
+            return_value=tracks,
+        ) as search:
+            result = await youtube_search(
+                SimpleNamespace(),
+                "Rick Astley",
+                max_results=3,
+            )
+
+        search.assert_called_once_with("Rick Astley", 3)
+        payload = json.loads(result)
+        self.assertEqual("Rick Astley", payload["query"])
+        self.assertEqual(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            payload["results"][0]["url"],
+        )
+        self.assertEqual("Never Gonna Give You Up", payload["results"][0]["title"])
+
+
 class MusicToolRegistryTests(unittest.IsolatedAsyncioTestCase):
     def test_registers_only_play_and_queue_music_tools(self):
         self.assertIn("music_queue", available_functions)
         self.assertIn("music_play", available_functions)
+        self.assertIn("youtube_search", available_functions)
         self.assertNotIn("music_skip", available_functions)
         self.assertNotIn("music_leave", available_functions)
 

@@ -314,6 +314,13 @@ async def music_queue(original_message):
     return await get_music_queue(original_message)
 
 
+async def youtube_search(original_message, query, max_results=5):
+    print("[TOOL] youtube_search")
+    from src.music.tools import youtube_search as search_youtube
+
+    return await search_youtube(original_message, query, max_results)
+
+
 async def music_play(original_message, url):
     print("[TOOL] music_play")
     from src.music.tools import music_play as play_music
@@ -330,6 +337,7 @@ available_functions = {
     "wikipedia_search": wikipedia_search,
     "wikipedia_page": wikipedia_page,
     "music_queue": music_queue,
+    "youtube_search": youtube_search,
     "music_play": music_play,
 }
 

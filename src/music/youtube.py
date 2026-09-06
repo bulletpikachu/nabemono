@@ -17,6 +17,7 @@ YOUTUBE_HOSTS = {
 }
 HTTP_HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 MAX_PLAYLIST_TRACKS = 100
+MAX_YOUTUBE_SEARCH_RESULTS = 10
 YOUTUBE_VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
@@ -84,6 +85,42 @@ def track_from_youtube_entry(
         title=title if isinstance(title, str) and title not in {"", "NA"} else None,
         duration=float(duration) if isinstance(duration, (int, float)) else None,
     )
+
+
+def search_youtube_tracks(query: str, max_results: int = 5) -> list[Track]:
+    query = query.strip()
+    if not query:
+        raise ValueError("YouTube search query must not be empty.")
+    if not 1 <= max_results <= MAX_YOUTUBE_SEARCH_RESULTS:
+        raise ValueError(
+            f"max_results must be between 1 and {MAX_YOUTUBE_SEARCH_RESULTS}."
+        )
+
+    options = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "ignoreerrors": True,
+    }
+    with yt_dlp.YoutubeDL(options) as downloader:
+        info = downloader.extract_info(
+            f"ytsearch{max_results}:{query}",
+            download=False,
+        )
+
+    if not isinstance(info, dict):
+        return []
+    entries = info.get("entries")
+    if not isinstance(entries, list):
+        return []
+
+    return [
+        track
+        for entry in entries
+        if (track := track_from_youtube_entry(entry)) is not None
+    ]
 
 
 def discover_youtube_tracks(url: str) -> YoutubeSelection:

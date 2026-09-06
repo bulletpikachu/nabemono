@@ -2,6 +2,7 @@ import shlex
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import discord
 from discord.ext import commands
@@ -19,6 +20,7 @@ from src.music import (
     track_from_youtube_entry,
 )
 from src.music.commands import play_confirmation, register_music_commands
+from src.music.youtube import search_youtube_tracks
 
 
 class YouTubeUrlTests(unittest.TestCase):
@@ -95,6 +97,50 @@ class TrackParsingTests(unittest.TestCase):
     def test_skips_nested_playlists(self):
         self.assertIsNone(
             track_from_youtube_entry({"_type": "playlist", "id": "PLtest"})
+        )
+
+
+class YouTubeSearchTests(unittest.TestCase):
+    def test_returns_playable_tracks_from_search_results(self):
+        captured = {}
+
+        class FakeDownloader:
+            def __init__(self, options):
+                captured["options"] = options
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                captured["url"] = url
+                captured["download"] = download
+                return {
+                    "entries": [
+                        {
+                            "id": "dQw4w9WgXcQ",
+                            "title": "Never Gonna Give You Up",
+                            "duration": 213,
+                        }
+                    ]
+                }
+
+        with patch(
+            "src.music.youtube.yt_dlp.YoutubeDL",
+            FakeDownloader,
+        ):
+            tracks = search_youtube_tracks("Rick Astley", max_results=3)
+
+        self.assertEqual("ytsearch3:Rick Astley", captured["url"])
+        self.assertFalse(captured["download"])
+        self.assertTrue(captured["options"]["extract_flat"])
+        self.assertEqual(1, len(tracks))
+        self.assertEqual("Never Gonna Give You Up", tracks[0].title)
+        self.assertEqual(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            tracks[0].url,
         )
 
 
@@ -189,10 +235,23 @@ class QueueManagementTests(unittest.TestCase):
         description = self.session.describe_queue()
         elapsed = format_duration(self.session.elapsed_seconds())
 
-        self.assertIn(f"Now playing: Current ({elapsed}/3:20)", description)
-        self.assertIn("1. First (1:30)", description)
-        self.assertIn("2. Second (2:00)", description)
-        self.assertIn("3. Third (0:45)", description)
+        self.assertIn(
+            "Now playing: "
+            f"[Current ({elapsed}/3:20)](<https://www.youtube.com/watch?v=current1111>)",
+            description,
+        )
+        self.assertIn(
+            "1. [First (1:30)](<https://www.youtube.com/watch?v=queued11111>)",
+            description,
+        )
+        self.assertIn(
+            "2. [Second (2:00)](<https://www.youtube.com/watch?v=queued22222>)",
+            description,
+        )
+        self.assertIn(
+            "3. [Third (0:45)](<https://www.youtube.com/watch?v=queued33333>)",
+            description,
+        )
 
     def test_remove_uses_one_based_queue_positions(self):
         removed = self.session.remove_from_queue(2)

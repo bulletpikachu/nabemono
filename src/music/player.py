@@ -8,7 +8,6 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import discord
-import imageio_ffmpeg
 
 from src.music.models import EnqueueResult, Track, format_track_label
 from src.music.youtube import build_ffmpeg_before_options, resolve_youtube_audio
@@ -22,6 +21,11 @@ def _track_payload(track: Track) -> dict[str, Any]:
         "url": track.url,
         "duration_seconds": track.duration,
     }
+
+
+def _format_track_link(track: Track, elapsed: float | None = None) -> str:
+    label = discord.utils.escape_markdown(format_track_label(track, elapsed=elapsed))
+    return f"[{label}](<{track.url}>)"
 
 
 class MusicSession:
@@ -141,7 +145,6 @@ class MusicSession:
             )
             source = discord.FFmpegOpusAudio(
                 stream_url,
-                executable=imageio_ffmpeg.get_ffmpeg_exe(),
                 before_options=build_ffmpeg_before_options(http_headers),
                 options="-vn",
                 **ffmpeg_options,
@@ -282,7 +285,7 @@ class MusicSession:
             display_elapsed = 0.0 if elapsed is None else elapsed
             line = (
                 "Now playing: "
-                f"{format_track_label(self.current, elapsed=display_elapsed)}"
+                f"{_format_track_link(self.current, elapsed=display_elapsed)}"
             )
             if self.pause_started_at is not None:
                 line += " (paused)"
@@ -294,7 +297,7 @@ class MusicSession:
                     "",
                     "Up next:",
                     *[
-                        f"{index}. {format_track_label(track)}"
+                        f"{index}. {_format_track_link(track)}"
                         for index, track in enumerate(self.queue, start=1)
                     ],
                 ]

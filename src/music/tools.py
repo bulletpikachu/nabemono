@@ -1,12 +1,39 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
 import discord
 
 from src.music.context import guild_from_message, voice_channel_from_user
+from src.music.models import Track
 from src.music.player import MusicManager, music_manager
 from src.music.service import enqueue_youtube
+from src.music.youtube import search_youtube_tracks
+
+
+def _track_search_result(track: Track) -> dict[str, str | float | None]:
+    return {
+        "title": track.title,
+        "url": track.url,
+        "duration_seconds": track.duration,
+    }
+
+
+async def youtube_search(
+    original_message: discord.Message,
+    query: str,
+    max_results: int = 5,
+) -> str:
+    del original_message
+    tracks = await asyncio.to_thread(search_youtube_tracks, query, max_results)
+    return json.dumps(
+        {
+            "query": query,
+            "results": [_track_search_result(track) for track in tracks],
+        },
+        ensure_ascii=False,
+    )
 
 
 async def music_queue(
