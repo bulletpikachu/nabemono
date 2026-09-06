@@ -307,6 +307,20 @@ async def wikipedia_page(original_message, title):
     return json.dumps(get_page(title), ensure_ascii=False)
 
 
+async def music_queue(original_message):
+    print("[TOOL] music_queue")
+    from src.music.tools import music_queue as get_music_queue
+
+    return await get_music_queue(original_message)
+
+
+async def music_play(original_message, url):
+    print("[TOOL] music_play")
+    from src.music.tools import music_play as play_music
+
+    return await play_music(original_message, url)
+
+
 # Map function names to implementations
 available_functions = {
     "reminder": reminder,
@@ -315,6 +329,8 @@ available_functions = {
     "visit_page": visit_page,
     "wikipedia_search": wikipedia_search,
     "wikipedia_page": wikipedia_page,
+    "music_queue": music_queue,
+    "music_play": music_play,
 }
 
 async def execute_tool_call(original_message, tool_call):

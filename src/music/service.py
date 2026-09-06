@@ -1,0 +1,33 @@
+from __future__ import annotations
+
+import asyncio
+
+import discord
+
+from src.music.models import EnqueueResult, YoutubeSelection
+from src.music.player import MusicManager
+from src.music.youtube import discover_youtube_tracks, is_youtube_url
+
+
+async def enqueue_youtube(
+    manager: MusicManager,
+    guild: discord.Guild,
+    voice_channel: discord.VoiceChannel | discord.StageChannel,
+    text_channel: discord.abc.Messageable,
+    url: str,
+) -> tuple[YoutubeSelection, EnqueueResult]:
+    url = url.strip()
+    if not is_youtube_url(url):
+        raise ValueError("Please provide a valid HTTPS YouTube URL.")
+
+    selection = await asyncio.to_thread(discover_youtube_tracks, url)
+    session = manager.get_or_create(guild)
+    try:
+        await session.connect(voice_channel)
+        result = session.enqueue(selection.tracks, text_channel)
+    except Exception:
+        if session.current is None and not session.queue:
+            await session.close()
+        raise
+
+    return selection, result
