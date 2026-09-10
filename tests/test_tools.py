@@ -323,5 +323,173 @@ class InterimMessageToolTests(unittest.IsolatedAsyncioTestCase):
             await execute_tool_call(SimpleNamespace(channel=SimpleNamespace()), tool_call)
 
 
+class ChannelHistoryToolTests(unittest.IsolatedAsyncioTestCase):
+    def make_message(self, message_id, author, content, created_at=None):
+        timestamp = created_at or datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc)
+        return SimpleNamespace(
+            id=message_id,
+            author=SimpleNamespace(
+                id=author,
+                name=author,
+                display_name=author,
+                global_name=author,
+            ),
+            content=content,
+            created_at=timestamp,
+            reference=None,
+            attachments=[],
+        )
+
+    def make_channel(self, messages):
+        channel = SimpleNamespace(id=10, history_kwargs=None)
+
+        def history(**kwargs):
+            channel.history_kwargs = kwargs
+
+            async def iterator():
+                for message in messages:
+                    yield message
+
+            return iterator()
+
+        channel.history = history
+        return channel
+
+    async def test_reads_current_channel_oldest_first(self):
+        newer = self.make_message(2, "bushima", "later")
+        older = self.make_message(1, "nabemono", "earlier")
+        channel = self.make_channel([newer, older])
+        original_message = SimpleNamespace(channel=channel)
+        tool_call = SimpleNamespace(
+            name="read_channel_history",
+            arguments={"limit": 10},
+        )
+
+        with patch("builtins.print"):
+            result = await execute_tool_call(original_message, tool_call)
+
+        payload = json.loads(result)
+        self.assertEqual(10, payload["channel_id"])
+        self.assertEqual(["earlier", "later"], [item["content"] for item in payload["messages"]])
+        self.assertEqual(10, channel.history_kwargs["limit"])
+        self.assertIsNone(channel.history_kwargs["before"])
+        self.assertNotIn("channel_id", tool_call.arguments)
+
+    async def test_searches_current_channel_only(self):
+        messages = [
+            self.make_message(3, "bushima", "I want pizza"),
+            self.make_message(2, "nabemono", "ok"),
+            self.make_message(1, "bushima", "hello"),
+        ]
+        channel = self.make_channel(messages)
+        tool_call = SimpleNamespace(
+            name="read_channel_history",
+            arguments={"query": "PIZZA", "limit": 5},
+        )
+
+        with patch("builtins.print"):
+            result = await execute_tool_call(SimpleNamespace(channel=channel), tool_call)
+
+        payload = json.loads(result)
+        self.assertEqual("PIZZA", payload["query"])
+        self.assertEqual(["I want pizza"], [item["content"] for item in payload["messages"]])
+        self.assertGreaterEqual(channel.history_kwargs["limit"], 5)
+
+    async def test_filters_by_author(self):
+        messages = [
+            self.make_message(2, "bushima", "mine"),
+            self.make_message(1, "nabemono", "not mine"),
+        ]
+        channel = self.make_channel(messages)
+        tool_call = SimpleNamespace(
+            name="read_channel_history",
+            arguments={"author": "bushima"},
+        )
+
+        with patch("builtins.print"):
+            result = await execute_tool_call(SimpleNamespace(channel=channel), tool_call)
+
+        payload = json.loads(result)
+        self.assertEqual(["mine"], [item["content"] for item in payload["messages"]])
+
+
+class SendFileToolTests(unittest.IsolatedAsyncioTestCase):
+    def make_message(self):
+        sent = SimpleNamespace(
+            id=777,
+            created_at=datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc),
+        )
+        channel = SimpleNamespace(id=10, send=AsyncMock(return_value=sent))
+        return SimpleNamespace(channel=channel)
+
+    async def test_sends_txt_file_to_current_channel(self):
+        original_message = self.make_message()
+        tool_call = SimpleNamespace(
+            name="send_file",
+            arguments={
+                "filename": "../../secret notes.txt",
+                "content": "channel summary",
+                "format": "txt",
+                "caption": "here you go",
+            },
+        )
+
+        with patch("builtins.print"):
+            result = await execute_tool_call(original_message, tool_call)
+
+        payload = json.loads(result)
+        send = original_message.channel.send
+        send.assert_awaited_once()
+        kwargs = send.await_args.kwargs
+        self.assertEqual("here you go", kwargs["content"])
+        self.assertEqual("secret notes.txt", kwargs["file"].filename)
+        kwargs["file"].fp.seek(0)
+        self.assertEqual(b"channel summary", kwargs["file"].fp.read())
+        self.assertEqual("sent", payload["status"])
+        self.assertEqual("secret notes.txt", payload["filename"])
+        self.assertEqual("txt", payload["format"])
+        self.assertEqual(10, payload["channel_id"])
+
+    async def test_sends_docx_file(self):
+        original_message = self.make_message()
+        tool_call = SimpleNamespace(
+            name="send_file",
+            arguments={
+                "filename": "summary",
+                "content": "hello\nworld",
+                "format": "docx",
+            },
+        )
+
+        with patch("builtins.print"):
+            result = await execute_tool_call(original_message, tool_call)
+
+        payload = json.loads(result)
+        uploaded = original_message.channel.send.await_args.kwargs["file"]
+        uploaded.fp.seek(0)
+        self.assertEqual(b"PK", uploaded.fp.read(2))
+        self.assertEqual("summary.docx", uploaded.filename)
+        self.assertEqual("docx", payload["format"])
+
+    async def test_rejects_empty_content_and_unknown_format(self):
+        original_message = self.make_message()
+        with self.assertRaises(ValueError):
+            await execute_tool_call(
+                original_message,
+                SimpleNamespace(
+                    name="send_file",
+                    arguments={"filename": "a.txt", "content": "  ", "format": "txt"},
+                ),
+            )
+        with self.assertRaises(ValueError):
+            await execute_tool_call(
+                original_message,
+                SimpleNamespace(
+                    name="send_file",
+                    arguments={"filename": "a.pdf", "content": "hi", "format": "pdf"},
+                ),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

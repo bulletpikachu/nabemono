@@ -35,6 +35,66 @@
 },
 {
     "type": "function",
+    "name": "read_channel_history",
+    "description": "Read or search recent messages in the current Discord channel only. Use this to summarize the channel or find messages matching a query. Cannot read other channels.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "Maximum number of matching messages to return (default 50)"
+            },
+            "query": {
+                "type": "string",
+                "description": "Optional case-insensitive search against message text and author names"
+            },
+            "before": {
+                "type": "string",
+                "description": "Optional ISO timestamp or Discord message ID. Only return messages older than this."
+            },
+            "after": {
+                "type": "string",
+                "description": "Optional ISO timestamp or Discord message ID. Only return messages newer than this."
+            },
+            "author": {
+                "type": "string",
+                "description": "Optional username or user ID to restrict results to one author"
+            }
+        }
+    }
+},
+{
+    "type": "function",
+    "name": "send_file",
+    "description": "Create a .txt or .docx file from text and upload it to the current Discord channel. Use this to deliver a summary or document as an attachment.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "filename": {
+                "type": "string",
+                "description": "The file name to use, without a path. The extension is set from format."
+            },
+            "content": {
+                "type": "string",
+                "description": "The full text to put in the file"
+            },
+            "format": {
+                "type": "string",
+                "enum": ["txt", "docx"],
+                "description": "File format to create"
+            },
+            "caption": {
+                "type": "string",
+                "description": "Optional short message to send with the file"
+            }
+        },
+        "required": ["filename", "content", "format"]
+    }
+},
+{
+    "type": "function",
     "name": "web_search",
     "description": "Search the web for current information using Brave Search",
     "parameters": {

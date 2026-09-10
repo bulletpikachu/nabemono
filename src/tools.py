@@ -1,18 +1,26 @@
 #test
 
 import asyncio
+import io
 import json
 import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urlparse
 
 import aiohttp
+import discord
 
 from src.config import (
     BRAVE_API_KEY,
     BRAVE_MAX_RESULTS,
     BRAVE_TIMEOUT,
+    CHANNEL_HISTORY_DEFAULT_LIMIT,
+    CHANNEL_HISTORY_MAX_CHARS,
+    CHANNEL_HISTORY_MAX_RESULTS,
+    CHANNEL_HISTORY_MAX_SCAN,
+    SEND_FILE_MAX_CHARS,
     VISIT_PAGE_MAX_BYTES,
     VISIT_PAGE_MAX_CHARS,
     VISIT_PAGE_TIMEOUT,
@@ -66,6 +74,286 @@ async def interim_message(original_message, message):
             "status": "sent",
             "message_id": sent.id,
             "channel_id": original_message.channel.id,
+            "created_at": created_at.isoformat(),
+        },
+        ensure_ascii=False,
+    )
+
+
+def _clamp_int(value, default, minimum, maximum):
+    if value is None:
+        value = default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("limit must be an integer")
+    return max(minimum, min(maximum, number))
+
+
+def _history_anchor(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+    if isinstance(value, int):
+        return discord.Object(id=value)
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.isdigit() and len(text) >= 17:
+        return discord.Object(id=int(text))
+    parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _author_name(author):
+    return (
+        getattr(author, "display_name", None)
+        or getattr(author, "global_name", None)
+        or getattr(author, "name", None)
+        or str(getattr(author, "id", "unknown"))
+    )
+
+
+def _author_matches(message, author):
+    if not author:
+        return True
+    needle = str(author).strip().lower()
+    if not needle:
+        return True
+    user = message.author
+    candidates = [
+        str(getattr(user, "id", "")),
+        getattr(user, "name", "") or "",
+        getattr(user, "display_name", "") or "",
+        getattr(user, "global_name", "") or "",
+    ]
+    return any(candidate.lower() == needle for candidate in candidates if candidate)
+
+
+def _message_matches_query(message, query):
+    if not query:
+        return True
+    needle = str(query).strip().lower()
+    if not needle:
+        return True
+    content = (message.content or "").lower()
+    author = _author_name(message.author).lower()
+    return needle in content or needle in author
+
+
+def format_channel_history(
+    channel_id,
+    messages,
+    truncated=False,
+    scanned=0,
+    query=None,
+    max_chars=CHANNEL_HISTORY_MAX_CHARS,
+):
+    remaining = max_chars
+    formatted = []
+    content_truncated = False
+    for message in messages:
+        created_at = message.created_at or datetime.now(timezone.utc)
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        content = message.content or ""
+        entry = {
+            "id": message.id,
+            "author": _author_name(message.author),
+            "created_at": created_at.isoformat(),
+            "content": content,
+        }
+        reference = getattr(message, "reference", None)
+        reply_id = getattr(reference, "message_id", None) if reference else None
+        if reply_id:
+            entry["reply_to"] = reply_id
+        attachments = [
+            getattr(attachment, "filename", None) or "attachment"
+            for attachment in (getattr(message, "attachments", None) or [])
+        ]
+        if attachments:
+            entry["attachments"] = attachments
+
+        encoded = json.dumps(entry, ensure_ascii=False)
+        if formatted and len(encoded) > remaining:
+            content_truncated = True
+            break
+        if len(encoded) > remaining:
+            overflow = len(encoded) - remaining
+            if overflow < len(content):
+                entry["content"] = content[: len(content) - overflow].rstrip() + "..."
+                encoded = json.dumps(entry, ensure_ascii=False)
+            content_truncated = True
+            if len(encoded) > remaining:
+                break
+        formatted.append(entry)
+        remaining -= len(encoded)
+
+    summary = {
+        "channel_id": channel_id,
+        "count": len(formatted),
+        "scanned": scanned,
+        "messages": formatted,
+    }
+    if query:
+        summary["query"] = query
+    if truncated or content_truncated:
+        summary["truncated"] = True
+    if not formatted:
+        summary["note"] = "no matching messages found"
+    return summary
+
+
+async def read_channel_history(
+    original_message,
+    limit=None,
+    query=None,
+    before=None,
+    after=None,
+    author=None,
+):
+    print("[TOOL] read_channel_history")
+    channel = getattr(original_message, "channel", None)
+    if channel is None or not hasattr(channel, "history"):
+        raise ValueError("read_channel_history can only be used in a Discord channel")
+
+    result_limit = _clamp_int(
+        limit,
+        CHANNEL_HISTORY_DEFAULT_LIMIT,
+        1,
+        CHANNEL_HISTORY_MAX_RESULTS,
+    )
+    query_text = (query or "").strip() or None
+    author_text = (author or "").strip() or None
+    before_anchor = _history_anchor(before)
+    after_anchor = _history_anchor(after)
+    scanning = bool(query_text or author_text)
+    fetch_limit = CHANNEL_HISTORY_MAX_SCAN if scanning else result_limit
+
+    matched = []
+    scanned = 0
+    try:
+        history = channel.history(
+            limit=fetch_limit,
+            before=before_anchor,
+            after=after_anchor,
+        )
+        async for message in history:
+            scanned += 1
+            if not _author_matches(message, author_text):
+                continue
+            if not _message_matches_query(message, query_text):
+                continue
+            matched.append(message)
+            if len(matched) >= result_limit:
+                break
+    except Exception as error:
+        print(f"[TOOL] read_channel_history error: {error}")
+        return json.dumps(
+            {
+                "channel_id": getattr(channel, "id", None),
+                "error": str(error),
+                "note": "could not read this channel's history.",
+            },
+            ensure_ascii=False,
+        )
+
+    matched.reverse()
+    truncated = len(matched) >= result_limit or (
+        scanning and scanned >= fetch_limit
+    )
+    return json.dumps(
+        format_channel_history(
+            getattr(channel, "id", None),
+            matched,
+            truncated=truncated,
+            scanned=scanned,
+            query=query_text,
+        ),
+        ensure_ascii=False,
+    )
+
+
+SEND_FILE_FORMATS = {"txt", "docx"}
+
+
+def _sanitize_filename(filename, fmt):
+    name = Path(str(filename or "file")).name.strip()
+    name = re.sub(r"[^\w.\- ]+", "_", name).strip(" ._")
+    stem = Path(name).stem.strip() or "file"
+    stem = stem[:80]
+    return f"{stem}.{fmt}"
+
+
+def build_text_file(content):
+    return content.encode("utf-8")
+
+
+def build_docx_file(content):
+    from docx import Document
+
+    document = Document()
+    text = content or ""
+    if text:
+        for line in text.split("\n"):
+            document.add_paragraph(line)
+    else:
+        document.add_paragraph("")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+async def send_file(original_message, filename, content, format="txt", caption=""):
+    print("[TOOL] send_file")
+    channel = getattr(original_message, "channel", None)
+    if channel is None or not hasattr(channel, "send"):
+        raise ValueError("send_file can only be used in a Discord channel")
+
+    fmt = str(format or "txt").strip().lower().lstrip(".")
+    if fmt not in SEND_FILE_FORMATS:
+        raise ValueError("format must be txt or docx")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("content must be a non-empty string")
+    if len(content) > SEND_FILE_MAX_CHARS:
+        raise ValueError(
+            f"content exceeds the {SEND_FILE_MAX_CHARS} character limit"
+        )
+
+    safe_name = _sanitize_filename(filename, fmt)
+    if fmt == "docx":
+        payload = build_docx_file(content)
+    else:
+        payload = build_text_file(content)
+
+    caption_text = (caption or "").strip()
+    if len(caption_text) > 1900:
+        caption_text = caption_text[:1900]
+
+    send_kwargs = {
+        "file": discord.File(io.BytesIO(payload), filename=safe_name),
+    }
+    if caption_text:
+        send_kwargs["content"] = caption_text
+
+    sent = await channel.send(**send_kwargs)
+    created_at = sent.created_at or datetime.now(timezone.utc)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+
+    return json.dumps(
+        {
+            "status": "sent",
+            "filename": safe_name,
+            "format": fmt,
+            "bytes": len(payload),
+            "message_id": sent.id,
+            "channel_id": getattr(channel, "id", None),
             "created_at": created_at.isoformat(),
         },
         ensure_ascii=False,
@@ -332,6 +620,8 @@ async def music_play(original_message, url):
 available_functions = {
     "reminder": reminder,
     "interim_message": interim_message,
+    "read_channel_history": read_channel_history,
+    "send_file": send_file,
     "web_search": web_search,
     "visit_page": visit_page,
     "wikipedia_search": wikipedia_search,

@@ -8,3 +8,4 @@ fastembed
 numpy
 libzim
 yt-dlp
+python-docx

@@ -9,6 +9,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.response import (
+    _google_generate_config,
     _google_response_to_completion,
     _google_tools,
     _history_to_google,
@@ -186,6 +187,8 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("visit_page", tool_names)
         self.assertIn("wikipedia_search", tool_names)
         self.assertIn("wikipedia_page", tool_names)
+        self.assertIn("read_channel_history", tool_names)
+        self.assertIn("send_file", tool_names)
 
     async def test_interim_message_is_collected_in_analytics(self):
         sent = SimpleNamespace(
@@ -314,15 +317,30 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
 
 class GoogleProviderTests(unittest.IsolatedAsyncioTestCase):
     def test_google_tools_include_custom_functions(self):
+        google_tools = _google_tools()
         tool_names = [
             declaration.name
-            for tool in _google_tools()
-            for declaration in tool.function_declarations
+            for tool in google_tools
+            for declaration in (tool.function_declarations or [])
         ]
         self.assertIn("reminder", tool_names)
         self.assertIn("interim_message", tool_names)
         self.assertIn("web_search", tool_names)
         self.assertIn("visit_page", tool_names)
+        self.assertIn("read_channel_history", tool_names)
+        self.assertIn("send_file", tool_names)
+        self.assertTrue(any(tool.code_execution is not None for tool in google_tools))
+
+    def test_google_config_enables_hybrid_code_execution(self):
+        config = _google_generate_config("system")
+        self.assertTrue(config.tool_config.include_server_side_tool_invocations)
+        self.assertEqual(
+            types.FunctionCallingConfigMode.VALIDATED,
+            config.tool_config.function_calling_config.mode,
+        )
+        self.assertTrue(
+            any(tool.code_execution is not None for tool in config.tools)
+        )
 
     def test_history_to_google_preserves_thought_signatures_and_json_results(self):
         signature = base64.b64encode(b"sig-bytes").decode("ascii")
@@ -419,6 +437,83 @@ class GoogleProviderTests(unittest.IsolatedAsyncioTestCase):
             base64.b64encode(signature).decode("ascii"),
             message["tool_calls"][0]["thought_signature"],
         )
+
+    def test_google_response_to_completion_extracts_code_execution(self):
+        signature = b"sig-bytes"
+        response = SimpleNamespace(
+            model_version="gemini-3.5-flash",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=11,
+                candidates_token_count=4,
+                thoughts_token_count=3,
+            ),
+            candidates=[SimpleNamespace(
+                content=SimpleNamespace(parts=[
+                    types.Part(
+                        executable_code=types.ExecutableCode(
+                            id="code_1",
+                            language=types.Language.PYTHON,
+                            code="print(6 * 7)",
+                        ),
+                        thought_signature=signature,
+                    ),
+                    types.Part(
+                        code_execution_result=types.CodeExecutionResult(
+                            id="code_1",
+                            outcome=types.Outcome.OUTCOME_OK,
+                            output="42\n",
+                        ),
+                    ),
+                    types.Part(text="it's 42."),
+                ]),
+            )],
+        )
+
+        completion = _google_response_to_completion(response)
+        message = completion["choices"][0]["message"]
+
+        self.assertEqual("print(6 * 7)", message["executable_code_parts"][0]["code"])
+        self.assertEqual("PYTHON", message["executable_code_parts"][0]["language"])
+        self.assertEqual("42\n", message["code_execution_result_parts"][0]["output"])
+        self.assertEqual("OUTCOME_OK", message["code_execution_result_parts"][0]["outcome"])
+        self.assertEqual("it's 42.", message["content"])
+
+    def test_history_to_google_replays_code_execution_in_the_same_model_turn(self):
+        signature = base64.b64encode(b"sig-bytes").decode("ascii")
+        history = [
+            {
+                "type": "user_input",
+                "content": [{"type": "text", "text": "bushima: 6 times 7?"}],
+            },
+            {
+                "type": "executable_code",
+                "id": "code_1",
+                "language": "PYTHON",
+                "code": "print(6 * 7)",
+                "thought_signature": signature,
+            },
+            {
+                "type": "code_execution_result",
+                "id": "code_1",
+                "outcome": "OUTCOME_OK",
+                "output": "42\n",
+            },
+            {
+                "type": "assistant_message",
+                "content": [{"type": "text", "text": "it's 42."}],
+            },
+        ]
+
+        contents = _history_to_google(history)
+
+        self.assertEqual(2, len(contents))
+        self.assertEqual("user", contents[0].role)
+        self.assertEqual("model", contents[1].role)
+        self.assertEqual("print(6 * 7)", contents[1].parts[0].executable_code.code)
+        self.assertEqual(types.Language.PYTHON, contents[1].parts[0].executable_code.language)
+        self.assertEqual(b"sig-bytes", contents[1].parts[0].thought_signature)
+        self.assertEqual("42\n", contents[1].parts[1].code_execution_result.output)
+        self.assertEqual("it's 42.", contents[1].parts[2].text)
 
     async def test_request_completion_uses_google_by_default(self):
         with (
@@ -662,6 +757,84 @@ class GoogleProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("abc", stored.steps_dump[1]["signature"])
         self.assertEqual("abc", stored.steps_dump[2]["thought_signature"])
         self.assertEqual("look it up", analytics["thought_signatures"][0])
+
+    async def test_get_response_dumps_google_code_execution(self):
+        message = SimpleNamespace(
+            id=100,
+            attachments=[],
+            author=SimpleNamespace(id=1, name="bushima"),
+            channel=SimpleNamespace(id=10),
+            content="what is 6 times 7?",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            mentions=[],
+        )
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+
+        completion = {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "it's 42.",
+                    "tool_calls": [],
+                    "reasoning_details": [],
+                    "executable_code_parts": [{
+                        "id": "code_1",
+                        "language": "PYTHON",
+                        "code": "print(6 * 7)",
+                        "thought_signature": base64.b64encode(b"sig-bytes").decode("ascii"),
+                    }],
+                    "code_execution_result_parts": [{
+                        "id": "code_1",
+                        "outcome": "OUTCOME_OK",
+                        "output": "42\n",
+                    }],
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "completion_tokens_details": {"reasoning_tokens": 0},
+            },
+            "model": "gemini-3.5-flash",
+        }
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=(
+                "system",
+                [{
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": "bushima: what is 6 times 7?"}],
+                }],
+            ))),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(return_value=completion),
+            ),
+        ):
+            output, analytics = await get_response(message, memory=memory)
+
+        self.assertEqual(["it's 42"], output)
+        self.assertEqual(1, analytics["tool_steps"])
+        self.assertEqual("code_execution", analytics["tool_results"][0]["name"])
+        self.assertEqual("print(6 * 7)", analytics["tool_results"][0]["arguments"]["code"])
+        self.assertEqual("42\n", analytics["tool_results"][0]["result"])
+
+        stored = memory.get_messages(message.channel.id)[0]
+        step_types = [step["type"] for step in stored.steps_dump]
+        self.assertEqual(
+            [
+                "user_input",
+                "executable_code",
+                "code_execution_result",
+                "assistant_message",
+            ],
+            step_types,
+        )
+        google_contents = _history_to_google(stored.steps_dump)
+        self.assertEqual("print(6 * 7)", google_contents[1].parts[0].executable_code.code)
+        self.assertEqual("42\n", google_contents[1].parts[1].code_execution_result.output)
+        self.assertEqual("it's 42.", google_contents[1].parts[2].text)
 
 
 class LockInModelTests(unittest.TestCase):

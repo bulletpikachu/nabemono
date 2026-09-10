@@ -150,7 +150,23 @@ def _thought_text(step):
             if isinstance(block, dict) and block.get("type") == "text"
         )
     return summary or ""
-google_client = None
+
+
+def _enum_value(value):
+    if value is None:
+        return None
+    return getattr(value, "value", value)
+
+
+def _as_enum(enum_cls, value, default=None):
+    if value is None:
+        return default
+    if isinstance(value, enum_cls):
+        return value
+    try:
+        return enum_cls(value)
+    except ValueError:
+        return default
 
 
 def _parse_output_text(text):
@@ -245,20 +261,25 @@ def _openrouter_tools():
     ]
 
 
+def _google_function_declarations():
+    return [
+        types.FunctionDeclaration(
+            name=tool["name"],
+            description=tool.get("description", ""),
+            parameters_json_schema=tool.get(
+                "parameters",
+                {"type": "object"},
+            ),
+        )
+        for tool in tools
+    ]
+
+
 def _google_tools():
     return [
         types.Tool(
-            function_declarations=[
-                types.FunctionDeclaration(
-                    name=tool["name"],
-                    description=tool.get("description", ""),
-                    parameters_json_schema=tool.get(
-                        "parameters",
-                        {"type": "object"},
-                    ),
-                )
-                for tool in tools
-            ]
+            code_execution=types.ToolCodeExecution(),
+            function_declarations=_google_function_declarations(),
         )
     ]
 
@@ -358,6 +379,13 @@ def _content_to_google_parts(content):
     return parts or [types.Part(text="")]
 
 
+def _signature_kwargs(step, key="thought_signature"):
+    signature = _decode_thought_signature(step.get(key))
+    if signature:
+        return {"thought_signature": signature}
+    return {}
+
+
 def _history_to_google(history):
     contents = []
     pending_model_parts = []
@@ -376,23 +404,24 @@ def _history_to_google(history):
             ))
             pending_function_responses.clear()
 
+    def begin_model_turn():
+        flush_function_responses()
+
     for step in history:
         step_type = step.get("type")
         if step_type == "thought":
-            flush_function_responses()
+            begin_model_turn()
             part_kwargs = {"thought": True}
             text = _thought_text(step)
             if text:
                 part_kwargs["text"] = text
-            signature = _decode_thought_signature(step.get("signature"))
-            if signature:
-                part_kwargs["thought_signature"] = signature
+            part_kwargs.update(_signature_kwargs(step, "signature"))
             if "text" in part_kwargs or "thought_signature" in part_kwargs:
                 pending_model_parts.append(types.Part(**part_kwargs))
             continue
 
         if step_type == "function_call":
-            flush_function_responses()
+            begin_model_turn()
             function_call_kwargs = {
                 "name": step.get("name"),
                 "args": step.get("arguments") or {},
@@ -402,10 +431,84 @@ def _history_to_google(history):
             part_kwargs = {
                 "function_call": types.FunctionCall(**function_call_kwargs)
             }
-            signature = _decode_thought_signature(step.get("thought_signature"))
-            if signature:
-                part_kwargs["thought_signature"] = signature
+            part_kwargs.update(_signature_kwargs(step))
             pending_model_parts.append(types.Part(**part_kwargs))
+            continue
+
+        if step_type == "executable_code":
+            begin_model_turn()
+            executable_code_kwargs = {
+                "code": step.get("code") or "",
+                "language": _as_enum(
+                    types.Language,
+                    step.get("language"),
+                    types.Language.PYTHON,
+                ),
+            }
+            if step.get("id"):
+                executable_code_kwargs["id"] = step["id"]
+            part_kwargs = {
+                "executable_code": types.ExecutableCode(**executable_code_kwargs),
+            }
+            part_kwargs.update(_signature_kwargs(step))
+            pending_model_parts.append(types.Part(**part_kwargs))
+            continue
+
+        if step_type == "code_execution_result":
+            begin_model_turn()
+            result_kwargs = {"output": step.get("output") or ""}
+            outcome = _as_enum(types.Outcome, step.get("outcome"))
+            if outcome is not None:
+                result_kwargs["outcome"] = outcome
+            if step.get("id"):
+                result_kwargs["id"] = step["id"]
+            part_kwargs = {
+                "code_execution_result": types.CodeExecutionResult(**result_kwargs),
+            }
+            part_kwargs.update(_signature_kwargs(step))
+            pending_model_parts.append(types.Part(**part_kwargs))
+            continue
+
+        if step_type == "server_tool_call":
+            begin_model_turn()
+            tool_call_kwargs = {
+                "args": step.get("args") or {},
+            }
+            if step.get("id"):
+                tool_call_kwargs["id"] = step["id"]
+            if step.get("tool_type"):
+                tool_call_kwargs["tool_type"] = step["tool_type"]
+            part_kwargs = {"tool_call": types.ToolCall(**tool_call_kwargs)}
+            part_kwargs.update(_signature_kwargs(step))
+            pending_model_parts.append(types.Part(**part_kwargs))
+            continue
+
+        if step_type == "server_tool_response":
+            begin_model_turn()
+            tool_response_kwargs = {
+                "response": step.get("response") or {},
+            }
+            if step.get("id"):
+                tool_response_kwargs["id"] = step["id"]
+            if step.get("tool_type"):
+                tool_response_kwargs["tool_type"] = step["tool_type"]
+            part_kwargs = {
+                "tool_response": types.ToolResponse(**tool_response_kwargs),
+            }
+            part_kwargs.update(_signature_kwargs(step))
+            pending_model_parts.append(types.Part(**part_kwargs))
+            continue
+
+        if step_type == "assistant_message":
+            begin_model_turn()
+            content = step.get("content", "")
+            if isinstance(content, list):
+                content = "".join(
+                    block.get("text", "")
+                    for block in content
+                    if block.get("type") == "text"
+                )
+            pending_model_parts.append(types.Part(text=content or ""))
             continue
 
         flush_model_parts()
@@ -426,18 +529,6 @@ def _history_to_google(history):
             contents.append(types.Content(
                 role="user",
                 parts=_content_to_google_parts(step.get("content")),
-            ))
-        elif step_type == "assistant_message":
-            content = step.get("content", "")
-            if isinstance(content, list):
-                content = "".join(
-                    block.get("text", "")
-                    for block in content
-                    if block.get("type") == "text"
-                )
-            contents.append(types.Content(
-                role="model",
-                parts=[types.Part(text=content or "")],
             ))
 
     flush_model_parts()
@@ -476,10 +567,17 @@ def _google_response_to_completion(response, model=None):
     thought_parts = []
     tool_calls = []
     thoughts = []
+    executable_code_parts = []
+    code_execution_result_parts = []
+    server_tool_parts = []
     parts = candidates[0].content.parts or []
     for index, part in enumerate(parts):
         signature = _encode_thought_signature(getattr(part, "thought_signature", None))
         function_call = getattr(part, "function_call", None)
+        executable_code = getattr(part, "executable_code", None)
+        code_execution_result = getattr(part, "code_execution_result", None)
+        server_tool_call = getattr(part, "tool_call", None)
+        server_tool_response = getattr(part, "tool_response", None)
         if getattr(part, "thought", False) and not function_call:
             if part.text:
                 thoughts.append(part.text)
@@ -503,6 +601,46 @@ def _google_response_to_completion(response, model=None):
                 "thought_signature": signature,
             })
             continue
+        if executable_code:
+            executable_code_parts.append({
+                "id": getattr(executable_code, "id", None),
+                "code": executable_code.code or "",
+                "language": _enum_value(getattr(executable_code, "language", None)),
+                "thought_signature": signature,
+            })
+            continue
+        if code_execution_result:
+            code_execution_result_parts.append({
+                "id": getattr(code_execution_result, "id", None),
+                "outcome": _enum_value(getattr(code_execution_result, "outcome", None)),
+                "output": code_execution_result.output or "",
+                "thought_signature": signature,
+            })
+            continue
+        if server_tool_call:
+            args = server_tool_call.args or {}
+            if hasattr(args, "items"):
+                args = dict(args)
+            server_tool_parts.append({
+                "type": "server_tool_call",
+                "id": getattr(server_tool_call, "id", None),
+                "tool_type": _enum_value(getattr(server_tool_call, "tool_type", None)),
+                "args": args,
+                "thought_signature": signature,
+            })
+            continue
+        if server_tool_response:
+            response_payload = server_tool_response.response or {}
+            if hasattr(response_payload, "items"):
+                response_payload = dict(response_payload)
+            server_tool_parts.append({
+                "type": "server_tool_response",
+                "id": getattr(server_tool_response, "id", None),
+                "tool_type": _enum_value(getattr(server_tool_response, "tool_type", None)),
+                "response": response_payload,
+                "thought_signature": signature,
+            })
+            continue
         if isinstance(part.text, str):
             text_parts.append(part.text)
 
@@ -517,6 +655,9 @@ def _google_response_to_completion(response, model=None):
                     for thought in thoughts
                 ],
                 "thought_parts": thought_parts,
+                "executable_code_parts": executable_code_parts,
+                "code_execution_result_parts": code_execution_result_parts,
+                "server_tool_parts": server_tool_parts,
             },
         }],
         "usage": {
@@ -571,6 +712,12 @@ def _google_generate_config(system_instruction):
     return types.GenerateContentConfig(
         system_instruction=system_instruction,
         tools=_google_tools(),
+        tool_config=types.ToolConfig(
+            include_server_side_tool_invocations=True,
+            function_calling_config=types.FunctionCallingConfig(
+                mode=types.FunctionCallingConfigMode.VALIDATED,
+            ),
+        ),
         automatic_function_calling=types.AutomaticFunctionCallingConfig(
             disable=True,
         ),
@@ -674,15 +821,6 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
         output_text = response_message.get("content") or ""
         function_calls = response_message.get("tool_calls") or []
 
-        if not function_calls:
-            assistant_step = {
-                "type": "assistant_message",
-                "content": [{"type": "text", "text": output_text}],
-            }
-            history.append(assistant_step)
-            all_new_steps.append(assistant_step)
-            break
-
         for thought_part in response_message.get("thought_parts") or []:
             thought_step = _sanitize_step({
                 "type": "thought",
@@ -691,6 +829,57 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
             })
             history.append(thought_step)
             all_new_steps.append(thought_step)
+
+        for server_part in response_message.get("server_tool_parts") or []:
+            server_step = dict(server_part)
+            history.append(server_step)
+            all_new_steps.append(server_step)
+
+        for code_part in response_message.get("executable_code_parts") or []:
+            print("[TOOL] code_execution")
+            code_step = {
+                "type": "executable_code",
+                "code": code_part.get("code") or "",
+                "language": code_part.get("language") or "PYTHON",
+            }
+            if code_part.get("id"):
+                code_step["id"] = code_part["id"]
+            if code_part.get("thought_signature"):
+                code_step["thought_signature"] = code_part["thought_signature"]
+            history.append(code_step)
+            all_new_steps.append(code_step)
+            tool_steps += 1
+
+        for result_part in response_message.get("code_execution_result_parts") or []:
+            result_step = {
+                "type": "code_execution_result",
+                "outcome": result_part.get("outcome"),
+                "output": result_part.get("output") or "",
+            }
+            if result_part.get("id"):
+                result_step["id"] = result_part["id"]
+            if result_part.get("thought_signature"):
+                result_step["thought_signature"] = result_part["thought_signature"]
+            history.append(result_step)
+            all_new_steps.append(result_step)
+            last_code = (response_message.get("executable_code_parts") or [{}])[-1]
+            tool_results.append({
+                "name": "code_execution",
+                "arguments": {
+                    "language": last_code.get("language"),
+                    "code": last_code.get("code"),
+                },
+                "result": result_part.get("output") or "",
+            })
+
+        if not function_calls:
+            assistant_step = {
+                "type": "assistant_message",
+                "content": [{"type": "text", "text": output_text}],
+            }
+            history.append(assistant_step)
+            all_new_steps.append(assistant_step)
+            break
 
         parsed_calls = []
         for raw_tool_call in function_calls:
