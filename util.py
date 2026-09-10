@@ -5,12 +5,8 @@ from src.config import (
     GOOGLE_RESPONSE_MODEL,
     OPENROUTER_API_KEY,
     RESPONSE_MODEL,
+    RESPONSE_PROVIDER,
 )
-
-# Switch the chat response backend here.
-#   "google"     = Google AI Studio (gemini)
-#   "openrouter" = OpenRouter chat completions
-RESPONSE_PROVIDER = "google"
 
 
 def ping_openrouter():

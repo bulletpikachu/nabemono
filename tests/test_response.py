@@ -3,8 +3,9 @@ import json
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.response import (
@@ -14,8 +15,12 @@ from src.response import (
     _history_to_openrouter,
     _openrouter_tools,
     _request_completion,
+    _request_google,
     _sanitize_step,
+    _strip_lock_in_from_history,
     get_response,
+    is_lock_in_request,
+    strip_lock_in_prefix,
 )
 from src.short_term_memory import MemoryManager
 
@@ -449,6 +454,118 @@ class GoogleProviderTests(unittest.IsolatedAsyncioTestCase):
         request_openrouter.assert_awaited_once()
         request_google.assert_not_called()
 
+    async def test_request_completion_forwards_google_model(self):
+        with (
+            patch("src.response.RESPONSE_PROVIDER", "google"),
+            patch(
+                "src.response._request_google",
+                new=AsyncMock(return_value={"choices": []}),
+            ) as request_google,
+        ):
+            await _request_completion(
+                "system",
+                [],
+                model="gemini-3.5-flash",
+                provider="google",
+            )
+
+        request_google.assert_awaited_once_with(
+            "system",
+            [],
+            model="gemini-3.5-flash",
+        )
+
+    def make_unavailable_error(self):
+        return genai_errors.ServerError(
+            503,
+            {
+                "error": {
+                    "code": 503,
+                    "message": "This model is currently experiencing high demand.",
+                    "status": "UNAVAILABLE",
+                },
+            },
+        )
+
+    def make_google_text_response(self, text="ok"):
+        return SimpleNamespace(
+            model_version="gemini-3.5-flash",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=1,
+                candidates_token_count=1,
+                thoughts_token_count=0,
+            ),
+            candidates=[SimpleNamespace(
+                content=SimpleNamespace(parts=[types.Part(text=text)]),
+            )],
+        )
+
+    async def test_request_google_retries_identical_503_request(self):
+        generate_content = AsyncMock(side_effect=[
+            self.make_unavailable_error(),
+            self.make_google_text_response("ok"),
+        ])
+        client = MagicMock()
+        client.aio.models.generate_content = generate_content
+
+        with (
+            patch("src.response._google_client", return_value=client),
+            patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            completion = await _request_google(
+                "system",
+                [{
+                    "type": "user_input",
+                    "content": [{"type": "text", "text": "hello"}],
+                }],
+                model="gemini-3.5-flash",
+            )
+
+        self.assertEqual("ok", completion["choices"][0]["message"]["content"])
+        sleep.assert_awaited_once_with(5)
+        self.assertEqual(2, generate_content.await_count)
+        first_kwargs = generate_content.await_args_list[0].kwargs
+        second_kwargs = generate_content.await_args_list[1].kwargs
+        self.assertEqual("gemini-3.5-flash", first_kwargs["model"])
+        self.assertIs(first_kwargs["contents"], second_kwargs["contents"])
+        self.assertIs(first_kwargs["config"], second_kwargs["config"])
+        self.assertEqual(first_kwargs["model"], second_kwargs["model"])
+
+    async def test_request_google_does_not_retry_non_503(self):
+        error = genai_errors.ClientError(
+            400,
+            {"error": {"code": 400, "status": "INVALID_ARGUMENT"}},
+        )
+        generate_content = AsyncMock(side_effect=error)
+        client = MagicMock()
+        client.aio.models.generate_content = generate_content
+
+        with (
+            patch("src.response._google_client", return_value=client),
+            patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            with self.assertRaises(genai_errors.ClientError):
+                await _request_google("system", [], model="gemini-3.5-flash")
+
+        sleep.assert_not_called()
+        self.assertEqual(1, generate_content.await_count)
+
+    async def test_request_google_raises_after_exhausted_503_retries(self):
+        generate_content = AsyncMock(side_effect=self.make_unavailable_error())
+        client = MagicMock()
+        client.aio.models.generate_content = generate_content
+
+        with (
+            patch("src.response._google_client", return_value=client),
+            patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep,
+        ):
+            with self.assertRaises(genai_errors.ServerError):
+                await _request_google("system", [], model="gemini-3.5-flash")
+
+        self.assertEqual(3, generate_content.await_count)
+        self.assertEqual(2, sleep.await_count)
+        sleep.assert_awaited_with(5)
+
     async def test_get_response_dumps_thought_parts_for_google_replay(self):
         message = SimpleNamespace(
             id=100,
@@ -545,6 +662,166 @@ class GoogleProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("abc", stored.steps_dump[1]["signature"])
         self.assertEqual("abc", stored.steps_dump[2]["thought_signature"])
         self.assertEqual("look it up", analytics["thought_signatures"][0])
+
+
+class LockInModelTests(unittest.TestCase):
+    def test_detects_lock_in_after_bot_mention(self):
+        message = SimpleNamespace(content="<@99> lock in, compare apples")
+        self.assertTrue(is_lock_in_request(message))
+
+    def test_detects_lock_in_case_insensitive_with_cleaned_mention(self):
+        message = SimpleNamespace(content="@nabemono LOCK IN compare apples")
+        self.assertTrue(is_lock_in_request(message))
+
+    def test_ignores_lock_in_when_it_is_not_the_start(self):
+        message = SimpleNamespace(content="<@99> please lock in later")
+        self.assertFalse(is_lock_in_request(message))
+
+    def test_ignores_locking_in(self):
+        message = SimpleNamespace(content="<@99> locking in")
+        self.assertFalse(is_lock_in_request(message))
+
+    def test_strips_lock_in_but_keeps_the_bot_mention(self):
+        self.assertEqual(
+            "@nabemono compare apples",
+            strip_lock_in_prefix("@nabemono lock in, compare apples"),
+        )
+        self.assertEqual(
+            "<@99> compare apples",
+            strip_lock_in_prefix("<@99> LOCK IN: compare apples"),
+        )
+
+    def test_strips_lock_in_from_reply_context_history(self):
+        history = [{
+            "type": "user_input",
+            "content": [{
+                "type": "text",
+                "text": '[REPLIED TO MESSAGE: "old"]\nbushima: @nabemono lock in, compare apples',
+            }],
+        }]
+        _strip_lock_in_from_history(
+            history,
+            SimpleNamespace(author=SimpleNamespace(name="bushima")),
+        )
+        self.assertEqual(
+            '[REPLIED TO MESSAGE: "old"]\nbushima: @nabemono compare apples',
+            history[0]["content"][0]["text"],
+        )
+
+
+class LockInResponseTests(unittest.IsolatedAsyncioTestCase):
+    def make_message(self, content):
+        return SimpleNamespace(
+            id=100,
+            attachments=[],
+            author=SimpleNamespace(id=1, name="bushima"),
+            channel=SimpleNamespace(id=10),
+            content=content,
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            mentions=[SimpleNamespace(id=99, name="nabemono")],
+        )
+
+    async def test_get_response_uses_strong_google_model_for_lock_in(self):
+        message = self.make_message("<@99> lock in, compare apples")
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+        history = [{
+            "type": "user_input",
+            "content": [{
+                "type": "text",
+                "text": "bushima: @nabemono lock in, compare apples",
+            }],
+        }]
+        completion = {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "apple.",
+                    "tool_calls": [],
+                    "reasoning_details": [],
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            },
+            "model": "gemini-3.5-flash",
+        }
+
+        with (
+            patch("src.response.RESPONSE_PROVIDER", "openrouter"),
+            patch("src.response.GOOGLE_STRONG_RESPONSE_MODEL", "gemini-3.5-flash"),
+            patch(
+                "src.response.build_prompt",
+                new=AsyncMock(return_value=("system", history)),
+            ),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(return_value=completion),
+            ) as request_completion,
+        ):
+            output, analytics = await get_response(message, memory=memory)
+
+        self.assertEqual(["apple"], output)
+        self.assertEqual("gemini-3.5-flash", analytics["model"])
+        self.assertEqual("system", request_completion.await_args.args[0])
+        self.assertEqual(
+            "bushima: @nabemono compare apples",
+            request_completion.await_args.args[1][0]["content"][0]["text"],
+        )
+        self.assertEqual(
+            "gemini-3.5-flash",
+            request_completion.await_args.kwargs["model"],
+        )
+        self.assertEqual("google", request_completion.await_args.kwargs["provider"])
+
+    async def test_get_response_keeps_default_model_without_lock_in(self):
+        message = self.make_message("<@99> compare apples")
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+        completion = {
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "apple.",
+                    "tool_calls": [],
+                    "reasoning_details": [],
+                },
+            }],
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "completion_tokens_details": {"reasoning_tokens": 0},
+            },
+            "model": "gemini-3.5-flash-lite",
+        }
+
+        with (
+            patch("src.response.RESPONSE_PROVIDER", "google"),
+            patch("src.response.GOOGLE_RESPONSE_MODEL", "gemini-3.5-flash-lite"),
+            patch(
+                "src.response.build_prompt",
+                new=AsyncMock(return_value=("system", [{
+                    "type": "user_input",
+                    "content": [{
+                        "type": "text",
+                        "text": "bushima: @nabemono compare apples",
+                    }],
+                }])),
+            ),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(return_value=completion),
+            ) as request_completion,
+        ):
+            await get_response(message, memory=memory)
+
+        self.assertEqual(
+            "gemini-3.5-flash-lite",
+            request_completion.await_args.kwargs["model"],
+        )
+        self.assertEqual("google", request_completion.await_args.kwargs["provider"])
 
 
 if __name__ == "__main__":

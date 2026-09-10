@@ -6,7 +6,12 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 
 RESPONSE_MODEL = os.getenv("RESPONSE_MODEL")
+RESPONSE_PROVIDER = os.getenv("RESPONSE_PROVIDER", "google").strip().lower()
 GOOGLE_RESPONSE_MODEL = os.getenv("GOOGLE_RESPONSE_MODEL", "gemini-2.5-flash")
+GOOGLE_STRONG_RESPONSE_MODEL = os.getenv(
+    "GOOGLE_STRONG_RESPONSE_MODEL",
+    "gemini-3.5-flash",
+)
 AFFECTION_MODEL = os.getenv("AFFECTION_MODEL")
 MEMORY_EXTRACT_MODEL = os.getenv("MEMORY_EXTRACT_MODEL", "gemma-4-31b-it")
 

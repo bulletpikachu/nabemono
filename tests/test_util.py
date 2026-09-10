@@ -1,6 +1,6 @@
 import unittest
 
-from util import RESPONSE_PROVIDER
+from src.config import RESPONSE_PROVIDER
 
 
 class ResponseProviderTests(unittest.TestCase):

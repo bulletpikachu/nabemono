@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import re
 import json
@@ -5,17 +6,19 @@ from types import SimpleNamespace
 
 import aiohttp
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.config import (
     GOOGLE_API_KEY,
     GOOGLE_RESPONSE_MODEL,
+    GOOGLE_STRONG_RESPONSE_MODEL,
     OPENROUTER_API_KEY,
     RESPONSE_MODEL,
+    RESPONSE_PROVIDER,
 )
 from src.tools import execute_tool_call
 from src.prompts import build_prompt, message_to_turn
-from util import RESPONSE_PROVIDER
 
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -24,13 +27,72 @@ with open("src/tools.json", "r", encoding="utf-8") as f:
     tools = json.load(f)
 
 MAX_TOOL_ROUNDS = 8
+GOOGLE_UNAVAILABLE_RETRY_SECONDS = 5
+GOOGLE_UNAVAILABLE_RETRY_ATTEMPTS = 2
 google_client = None
+_LOCK_IN_RE = re.compile(
+    r"^(?P<mentions>(?:<@!?\d+>\s*|@\S+\s+)*)lock\s+in\b(?:\s*[,:;!.-]*)\s*",
+    re.IGNORECASE,
+)
 
 
-def _active_response_model():
+def _lock_in_match(text):
+    if not text:
+        return None
+    return _LOCK_IN_RE.match(text.lstrip())
+
+
+def is_lock_in_request(message):
+    return _lock_in_match(getattr(message, "content", None) or "") is not None
+
+
+def strip_lock_in_prefix(text):
+    if not text:
+        return text
+    stripped = text.lstrip()
+    leading = text[: len(text) - len(stripped)]
+    match = _LOCK_IN_RE.match(stripped)
+    if not match:
+        return text
+    mentions = match.group("mentions") or ""
+    rest = stripped[match.end():]
+    return f"{leading}{mentions}{rest}".rstrip()
+
+
+def _strip_lock_in_from_history(history, message):
+    author_name = getattr(getattr(message, "author", None), "name", None)
+    author_prefix = f"{author_name}: " if author_name else None
+    for step in reversed(history):
+        if step.get("type") != "user_input":
+            continue
+        for block in step.get("content") or []:
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            text = block.get("text") or ""
+            lines = text.split("\n")
+            for index in range(len(lines) - 1, -1, -1):
+                line = lines[index]
+                if author_prefix and line.startswith(author_prefix):
+                    body = line[len(author_prefix):]
+                    stripped = strip_lock_in_prefix(body)
+                    if stripped != body:
+                        lines[index] = author_prefix + stripped
+                        block["text"] = "\n".join(lines)
+                        return
+                stripped = strip_lock_in_prefix(line)
+                if stripped != line:
+                    lines[index] = stripped
+                    block["text"] = "\n".join(lines)
+                    return
+        return
+
+
+def _active_response_backend(lock_in=False):
+    if lock_in:
+        return "google", GOOGLE_STRONG_RESPONSE_MODEL
     if RESPONSE_PROVIDER == "openrouter":
-        return RESPONSE_MODEL
-    return GOOGLE_RESPONSE_MODEL
+        return "openrouter", RESPONSE_MODEL
+    return "google", GOOGLE_RESPONSE_MODEL
 
 
 def _google_client():
@@ -383,13 +445,14 @@ def _history_to_google(history):
     return contents
 
 
-def _google_response_to_completion(response):
+def _google_response_to_completion(response, model=None):
     usage = getattr(response, "usage_metadata", None)
     prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
     completion_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
     thought_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0)
     model = (
         getattr(response, "model_version", None)
+        or model
         or GOOGLE_RESPONSE_MODEL
     )
 
@@ -498,30 +561,55 @@ async def _request_openrouter(system_instruction, history):
             return payload_response
 
 
-async def _request_google(system_instruction, history):
-    try:
-        response = await _google_client().aio.models.generate_content(
-            model=GOOGLE_RESPONSE_MODEL,
-            contents=_history_to_google(history),
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                tools=_google_tools(),
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(
-                    disable=True,
-                ),
-                thinking_config=types.ThinkingConfig(include_thoughts=True),
-            ),
-        )
-    except Exception as error:
-        print(f"[GOOGLE ERROR]: {error}")
-        raise
-    return _google_response_to_completion(response)
+def _is_unavailable_error(error):
+    if isinstance(error, genai_errors.APIError):
+        return int(getattr(error, "code", 0) or 0) == 503
+    return False
 
 
-async def _request_completion(system_instruction, history):
-    if RESPONSE_PROVIDER == "openrouter":
+def _google_generate_config(system_instruction):
+    return types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        tools=_google_tools(),
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(
+            disable=True,
+        ),
+        thinking_config=types.ThinkingConfig(
+            include_thoughts=True,
+            thinking_level=types.ThinkingLevel.HIGH,
+        ),
+    )
+
+
+async def _request_google(system_instruction, history, model=None):
+    model_name = model or GOOGLE_RESPONSE_MODEL
+    request = {
+        "model": model_name,
+        "contents": _history_to_google(history),
+        "config": _google_generate_config(system_instruction),
+    }
+    attempts = GOOGLE_UNAVAILABLE_RETRY_ATTEMPTS + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            response = await _google_client().aio.models.generate_content(**request)
+            return _google_response_to_completion(response, model=model_name)
+        except Exception as error:
+            print(f"[GOOGLE ERROR]: {error}")
+            if not _is_unavailable_error(error) or attempt >= attempts:
+                raise
+            print(
+                f"[GOOGLE RETRY]: 503, retrying identical request in "
+                f"{GOOGLE_UNAVAILABLE_RETRY_SECONDS}s "
+                f"(attempt {attempt}/{attempts})"
+            )
+            await asyncio.sleep(GOOGLE_UNAVAILABLE_RETRY_SECONDS)
+
+
+async def _request_completion(system_instruction, history, model=None, provider=None):
+    provider_name = provider or RESPONSE_PROVIDER
+    if provider_name == "openrouter":
         return await _request_openrouter(system_instruction, history)
-    return await _request_google(system_instruction, history)
+    return await _request_google(system_instruction, history, model=model)
 
 
 async def get_response(message, affection="neutral", memory=None, long_term_memories=None):
@@ -534,7 +622,11 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
         long_term_memories=long_term_memories,
     )
     history = list(prompt[1])
-    print(f"[PROVIDER]: {RESPONSE_PROVIDER} ({_active_response_model()})")
+    lock_in = is_lock_in_request(message)
+    if lock_in:
+        _strip_lock_in_from_history(history, message)
+    provider_name, model_name = _active_response_backend(lock_in)
+    print(f"[PROVIDER]: {provider_name} ({model_name})")
 
     # ------- CALL LLM -------
     all_new_steps = []
@@ -550,7 +642,12 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
     output_text = ""
 
     for _ in range(MAX_TOOL_ROUNDS):
-        completion = await _request_completion(prompt[0], history)
+        completion = await _request_completion(
+            prompt[0],
+            history,
+            model=model_name,
+            provider=provider_name,
+        )
         usage = completion.get("usage") or {}
         round_input_tokens = int(usage.get("prompt_tokens") or 0)
         round_output_tokens = int(usage.get("completion_tokens") or 0)
@@ -672,9 +769,9 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
 
     analytics = {
         "model": (
-            completion.get("model", _active_response_model())
+            completion.get("model", model_name)
             if completion
-            else _active_response_model()
+            else model_name
         ),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
