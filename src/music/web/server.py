@@ -101,7 +101,7 @@ def _apply_security_headers(response: web.StreamResponse) -> None:
     response.headers["Cache-Control"] = "no-store"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self'; "
-        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+        "connect-src 'self'; img-src 'self' data: https://i.ytimg.com https://i9.ytimg.com; base-uri 'none'; "
         "frame-ancestors 'none'; form-action 'self'"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -137,6 +137,7 @@ class MusicWebApplication:
         app.router.add_post("/s/{token}/api/resume", self.resume)
         app.router.add_get("/assets/music.css", self.stylesheet)
         app.router.add_get("/assets/music.js", self.javascript)
+        app.router.add_get("/assets/noto-sans-mono.woff2", self.font)
         return app
 
     def _session(self, request: web.Request) -> MusicSession:
@@ -176,6 +177,9 @@ class MusicWebApplication:
 
     async def javascript(self, request: web.Request) -> web.FileResponse:
         return web.FileResponse(STATIC_DIR / "music.js")
+
+    async def font(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(STATIC_DIR / "noto-sans-mono.woff2")
 
     async def queue(self, request: web.Request) -> web.Response:
         return web.json_response(self._session(request).snapshot())

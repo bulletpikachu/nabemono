@@ -19,7 +19,7 @@ from src.music.models import (
     remaining_queue_seconds,
 )
 from src.music.telemetry import music_telemetry
-from src.music.youtube import build_ffmpeg_before_options, resolve_youtube_audio
+from src.music.youtube import build_ffmpeg_before_options, resolve_youtube_audio, youtube_artwork
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,8 @@ def _track_payload(track: Track) -> dict[str, Any]:
         "url": track.url if track.source == "youtube" else None,
         "duration_seconds": track.duration,
         "requested_by": track.requested_by_name,
+        "artwork_url": track.artwork_url or (youtube_artwork({}, track.url) if track.source == "youtube" else None),
+        "artist": track.artist,
     }
 
 
@@ -53,6 +55,7 @@ class MusicSession:
         self.on_close = on_close
         self.on_token = on_token
         self.queue: deque[Track] = deque()
+        self.history: list[dict[str, Any]] = []
         self.current: Track | None = None
         self.voice_client: discord.VoiceClient | None = None
         self.text_channel: discord.abc.Messageable | None = None
@@ -282,6 +285,8 @@ class MusicSession:
         self,
         track: Track,
         error: Exception | None,
+        *,
+        skipped: bool = False,
     ) -> None:
         if error is not None:
             logger.error("Playback failed in guild %s: %s", self.guild.id, error)
@@ -291,6 +296,12 @@ class MusicSession:
                 track=track,
             )
 
+        self.history.append({
+            **_track_payload(track),
+            "ended_at": time.time(),
+            "elapsed_seconds": self.elapsed_seconds(),
+            "outcome": "failed" if error else "skipped" if skipped else "played",
+        })
         self._cleanup_track_file(track)
         self.current = None
         self._reset_playback_clock()
@@ -316,7 +327,7 @@ class MusicSession:
             ):
                 self.voice_client.stop()
 
-            self._finish_track_locked(track, None)
+            self._finish_track_locked(track, None, skipped=True)
             return True
 
     def pause(self) -> str:
@@ -434,6 +445,7 @@ class MusicSession:
 
         return {
             "revision": self.revision,
+            "history": list(reversed(self.history)),
             "status": (
                 "empty"
                 if current is None and not self.queue

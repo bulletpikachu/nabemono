@@ -16,6 +16,8 @@ class Track:
     id: str = ""
     source: Literal["youtube", "local"] = "youtube"
     path: str | None = None
+    artwork_url: str | None = None
+    artist: str | None = None
 
     def __post_init__(self) -> None:
         if not self.id:

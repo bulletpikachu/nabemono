@@ -84,7 +84,34 @@ def track_from_youtube_entry(
         url=url,
         title=title if isinstance(title, str) and title not in {"", "NA"} else None,
         duration=float(duration) if isinstance(duration, (int, float)) else None,
+        artwork_url=youtube_artwork(entry, url),
+        artist=entry.get("artist") or entry.get("uploader") or entry.get("channel"),
     )
+
+
+def youtube_artwork(entry: dict, url: str) -> str | None:
+    candidates = [entry.get("thumbnail")]
+    candidates.extend(
+        item.get("url") for item in reversed(entry.get("thumbnails") or [])
+        if isinstance(item, dict)
+    )
+    for candidate in candidates:
+        if not isinstance(candidate, str):
+            continue
+        try:
+            parsed = urlparse(candidate)
+            if parsed.scheme == "https" and parsed.hostname in {"i.ytimg.com", "i9.ytimg.com"}:
+                return candidate
+        except ValueError:
+            continue
+    parsed = urlparse(url)
+    video_id = (parsed.path.strip("/") if parsed.hostname == "youtu.be"
+                else parse_qs(parsed.query).get("v", [""])[0])
+    if not video_id and parsed.path.startswith(("/shorts/", "/embed/", "/live/")):
+        video_id = parsed.path.split("/")[2]
+    if YOUTUBE_VIDEO_ID.fullmatch(video_id):
+        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return None
 
 
 def search_youtube_tracks(query: str, max_results: int = 5) -> list[Track]:

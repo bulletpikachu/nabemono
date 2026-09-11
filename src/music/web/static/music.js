@@ -1,11 +1,25 @@
 const base = window.location.pathname.replace(/\/$/, "");
-const queueElement = document.querySelector("#queue");
-const emptyQueue = document.querySelector("#empty-queue");
-const notice = document.querySelector("#notice");
-const connection = document.querySelector("#connection");
+const $ = selector => document.querySelector(selector);
+const notice = $("#notice");
 let state = null;
 let renderedAt = performance.now();
 let draggedPosition = null;
+let ended = false;
+let connected = false;
+let pending = 0;
+
+function navigate() {
+  const tab = ["add", "queue", "history"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "add";
+  for (const name of ["add", "queue", "history"]) {
+    $(`#panel-${name}`).hidden = name !== tab;
+    const link = $(`nav a[href="#${name}"]`);
+    if (name === tab) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  $("#page-title").textContent = {add: "Add music", queue: "Queue", history: "Session history"}[tab];
+}
+window.addEventListener("hashchange", navigate);
+navigate();
 
 function formatTime(value) {
   if (value == null || !Number.isFinite(Number(value))) return "—";
@@ -15,178 +29,195 @@ function formatTime(value) {
   const seconds = String(total % 60).padStart(2, "0");
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
 }
-
 function elapsedNow() {
   if (!state?.current) return 0;
   const elapsed = Number(state.current.elapsed_seconds || 0);
-  if (state.current.paused) return elapsed;
+  if (ended || !connected || state.current.paused || state.current.elapsed_seconds == null) return elapsed;
   return elapsed + (performance.now() - renderedAt) / 1000;
 }
-
 function renderProgress() {
   const current = state?.current;
-  const progress = document.querySelector("#progress");
-  const elapsed = elapsedNow();
   const duration = Number(current?.duration_seconds || 0);
-  progress.max = duration || 1;
-  progress.value = Math.min(elapsed, duration || 1);
-  document.querySelector("#timing").textContent =
-    current ? `${formatTime(elapsed)} / ${formatTime(current.duration_seconds)}` : "0:00";
+  const elapsed = duration ? Math.min(elapsedNow(), duration) : elapsedNow();
+  $("#progress").max = duration || 1;
+  $("#progress").value = duration ? elapsed : 0;
+  $("#timing").textContent = current ? `${formatTime(elapsed)} / ${formatTime(current.duration_seconds)}` : "0:00";
 }
-
+function syncControls() {
+  document.querySelectorAll("main button, main input").forEach(element => {
+    element.disabled = ended || !connected || pending > 0 || element.dataset.unavailable === "true";
+  });
+  $("#pause").disabled ||= !state?.current || state.current.paused;
+  $("#resume").disabled ||= !state?.current || !state.current.paused;
+  $("#skip").disabled ||= !state?.current;
+  $("#pause").hidden = Boolean(state?.current?.paused);
+  $("#resume").hidden = !state?.current?.paused;
+}
+function details(track) {
+  const node = document.createElement("div");
+  const title = document.createElement("div");
+  title.className = "track-title";
+  title.textContent = track.title || "Untitled track";
+  const meta = document.createElement("p");
+  meta.className = "track-meta muted";
+  meta.textContent = [track.artist, track.source === "local" ? "Uploaded audio" : "YouTube", formatTime(track.duration_seconds), track.requested_by && `by ${track.requested_by}`].filter(Boolean).join(" · ");
+  node.append(title, meta);
+  return node;
+}
+function action(label, text, action, unavailable = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = text;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.dataset.unavailable = String(unavailable);
+  button.addEventListener("click", action);
+  return button;
+}
+function renderQueue() {
+  const active = document.activeElement;
+  const focusedPosition = active?.closest("#queue li")?.dataset.position;
+  const focusedAction = active?.getAttribute("aria-label")?.split(":")[0];
+  $("#queue").replaceChildren();
+  for (const track of state.queue) {
+    const item = document.createElement("li");
+    item.className = "track-item";
+    item.draggable = true;
+    item.dataset.position = String(track.position);
+    const handle = document.createElement("span");
+    handle.className = "drag-handle";
+    handle.textContent = String(track.position).padStart(2, "0");
+    handle.title = "Drag to reorder";
+    const actions = document.createElement("div");
+    actions.className = "track-actions";
+    const move = destination => safePost("/api/queue/move", {source: track.position, destination});
+    actions.append(
+      action(`Move up: ${track.title}`, "↑", () => move(track.position - 1), track.position === 1),
+      action(`Move down: ${track.title}`, "↓", () => move(track.position + 1), track.position === state.queue.length),
+      action(`Remove: ${track.title}`, "×", () => safePost("/api/queue/remove", {position: track.position}))
+    );
+    item.append(handle, details(track), actions);
+    item.addEventListener("dragstart", event => {
+      if (ended || !connected || pending) { event.preventDefault(); return; }
+      draggedPosition = track.position;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", String(track.position));
+      item.classList.add("dragging");
+    });
+    item.addEventListener("dragend", () => { draggedPosition = null; item.classList.remove("dragging"); document.querySelectorAll(".drop-target").forEach(el => el.classList.remove("drop-target")); });
+    item.addEventListener("dragover", event => { event.preventDefault(); item.classList.add("drop-target"); });
+    item.addEventListener("dragleave", () => item.classList.remove("drop-target"));
+    item.addEventListener("drop", event => {
+      event.preventDefault();
+      item.classList.remove("drop-target");
+      if (draggedPosition && draggedPosition !== track.position) safePost("/api/queue/move", {source: draggedPosition, destination: track.position});
+      draggedPosition = null;
+    });
+    $("#queue").append(item);
+  }
+  $("#empty-queue").hidden = state.queue.length > 0;
+  if (focusedPosition && focusedAction) {
+    const row = [...$("#queue").children].find(item => item.dataset.position === focusedPosition);
+    const button = row && [...row.querySelectorAll("button")].find(item => item.getAttribute("aria-label").startsWith(`${focusedAction}:`));
+    button?.focus();
+  }
+}
+function renderHistory() {
+  const history = state.history || [];
+  $("#history").replaceChildren();
+  for (const track of history) {
+    const item = document.createElement("li");
+    item.className = "track-item";
+    const marker = document.createElement("span");
+    marker.className = "muted";
+    marker.textContent = track.outcome === "skipped" ? "↗" : track.outcome === "failed" ? "!" : "✓";
+    marker.setAttribute("aria-hidden", "true");
+    const info = details(track);
+    const outcome = document.createElement("p");
+    outcome.className = "track-meta muted";
+    const time = new Date(track.ended_at * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    outcome.textContent = `${{played: "Played", skipped: "Skipped", failed: "Playback failed"}[track.outcome] || "Played"} · ${time}`;
+    info.append(outcome);
+    item.append(marker, info);
+    $("#history").append(item);
+  }
+  $("#empty-history").hidden = history.length > 0;
+}
+const artwork = $("#now-artwork");
+artwork.addEventListener("error", () => { artwork.hidden = true; $("#artwork-fallback").hidden = false; });
 function render(nextState) {
-  const queueChanged = !state || state.revision !== nextState.revision;
+  const changed = !state || state.revision !== nextState.revision;
   state = nextState;
   renderedAt = performance.now();
   const current = state.current;
-  document.querySelector("#now-title").textContent = current?.title || "Nothing yet";
-  document.querySelector("#now-requester").textContent =
-    current?.requested_by ? `Requested by ${current.requested_by}` : "";
-  document.querySelector("#pause").disabled = !current || current.paused;
-  document.querySelector("#resume").disabled = !current || !current.paused;
-  document.querySelector("#skip").disabled = !current;
-  document.querySelector("#remaining").textContent =
-    `${formatTime(state.remaining_seconds)}${state.remaining_complete ? "" : "+"} remaining`;
-
-  if (queueChanged) {
-    queueElement.replaceChildren();
-    for (const track of state.queue) {
-      const item = document.createElement("li");
-      item.className = "queue-item";
-      item.draggable = true;
-      item.dataset.position = String(track.position);
-
-      const handle = document.createElement("span");
-      handle.className = "drag-handle";
-      handle.textContent = "⠿";
-      handle.title = "Drag to reorder";
-
-      const details = document.createElement("div");
-      const title = document.createElement("div");
-      title.className = "track-title";
-      title.textContent = track.title || "Untitled track";
-      const meta = document.createElement("p");
-      meta.className = "track-meta muted";
-      meta.textContent = `${track.source === "local" ? "Uploaded" : "YouTube"} · ${formatTime(track.duration_seconds)}`;
-      details.append(title, meta);
-
-      const remove = document.createElement("button");
-      remove.className = "remove";
-      remove.type = "button";
-      remove.textContent = "Remove";
-      remove.addEventListener("click", () => {
-        safePost("/api/queue/remove", {position: track.position});
-      });
-
-      item.append(handle, details, remove);
-      item.addEventListener("dragstart", () => {
-        draggedPosition = track.position;
-        item.classList.add("dragging");
-      });
-      item.addEventListener("dragend", () => item.classList.remove("dragging"));
-      item.addEventListener("dragover", event => event.preventDefault());
-      item.addEventListener("drop", event => {
-        event.preventDefault();
-        const destination = Number(item.dataset.position);
-        if (draggedPosition && draggedPosition !== destination) {
-          safePost("/api/queue/move", {source: draggedPosition, destination});
-        }
-        draggedPosition = null;
-      });
-      queueElement.append(item);
-    }
-    emptyQueue.hidden = state.queue.length > 0;
+  $("#now-title").textContent = current?.title || "Nothing playing yet.";
+  $("#now-artist").textContent = current?.artist || "";
+  $("#now-requester").textContent = current?.requested_by ? `Requested by ${current.requested_by}` : current ? "" : "Add a track to start listening.";
+  $("#playback-status").textContent = current?.paused ? "Paused" : current && current.elapsed_seconds == null ? "Loading track" : "Now playing";
+  const url = current?.artwork_url || "";
+  artwork.alt = current?.title ? `Artwork for ${current.title}` : "";
+  if (artwork.dataset.url !== url) {
+    artwork.dataset.url = url;
+    artwork.hidden = !url;
+    $("#artwork-fallback").hidden = Boolean(url);
+    if (url) artwork.src = url;
+    else artwork.removeAttribute("src");
   }
+  $("#remaining").textContent = `${formatTime(state.remaining_seconds)}${state.remaining_complete ? "" : "+"} remaining`;
+  if (changed) { renderQueue(); renderHistory(); }
+  syncControls();
   renderProgress();
 }
-
 async function post(path, body) {
-  notice.textContent = "";
   const options = {method: "POST"};
-  if (body instanceof FormData) {
-    options.body = body;
-  } else if (body !== undefined) {
-    options.headers = {"Content-Type": "application/json"};
-    options.body = JSON.stringify(body);
-  }
+  if (body instanceof FormData) options.body = body;
+  else if (body !== undefined) { options.headers = {"Content-Type": "application/json"}; options.body = JSON.stringify(body); }
   const response = await fetch(`${base}${path}`, options);
-  if (!response.ok) {
-    throw new Error((await response.text()) || `Request failed (${response.status})`);
-  }
-  const payload = await response.json();
-  if (payload.status) notice.textContent = payload.status.replaceAll("_", " ");
-  return payload;
+  if (!response.ok) throw new Error((await response.text()) || `Request failed (${response.status})`);
+  return response.json();
 }
-
 async function safePost(path, body) {
+  if (ended || !connected || pending) return null;
+  pending++;
+  syncControls();
+  notice.textContent = path === "/api/upload" ? "Uploading and checking audio…" : "Working…";
   try {
-    return await post(path, body);
-  } catch (error) {
-    notice.textContent = error.message;
-    return null;
-  }
+    const result = await post(path, body);
+    const response = await fetch(`${base}/api/queue`);
+    if (response.ok) render(await response.json());
+    notice.textContent = path === "/api/queue/move" ? "Queue reordered." : result.status ? result.status.replaceAll("_", " ") : "Done.";
+    return result;
+  } catch (error) { notice.textContent = error.message; return null; }
+  finally { pending--; syncControls(); }
 }
-
-function run(button, action) {
-  button.addEventListener("click", async () => {
-    try {
-      button.disabled = true;
-      await post(`/api/${action}`);
-    } catch (error) {
-      notice.textContent = error.message;
-    }
-  });
-}
-
-run(document.querySelector("#pause"), "pause");
-run(document.querySelector("#resume"), "resume");
-run(document.querySelector("#skip"), "skip");
-
-document.querySelector("#youtube-form").addEventListener("submit", async event => {
+for (const name of ["pause", "resume", "skip"]) $(`#${name}`).addEventListener("click", () => safePost(`/api/${name}`));
+$("#youtube-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector("button");
-  try {
-    button.disabled = true;
-    notice.textContent = "Reading YouTube…";
-    const result = await post("/api/play", {url: document.querySelector("#youtube-url").value});
-    notice.textContent = `Added ${result.added} track${result.added === 1 ? "" : "s"}.`;
-    event.currentTarget.reset();
-  } catch (error) {
-    notice.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
+  const form = event.currentTarget;
+  const result = await safePost("/api/play", {url: $("#youtube-url").value});
+  if (result) { notice.textContent = `Added ${result.added} track${result.added === 1 ? "" : "s"}.`; form.reset(); }
 });
-
-document.querySelector("#upload-form").addEventListener("submit", async event => {
+$("#upload-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const button = event.currentTarget.querySelector("button");
-  try {
-    button.disabled = true;
-    notice.textContent = "Uploading and checking audio…";
-    const data = new FormData(event.currentTarget);
-    const result = await post("/api/upload", data);
-    notice.textContent = `Added ${result.title}.`;
-    event.currentTarget.reset();
-  } catch (error) {
-    notice.textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
+  const form = event.currentTarget;
+  if ($("#audio-file").files[0]?.size > 50 * 1024 * 1024) { notice.textContent = "Choose an audio file of 50 MB or less."; return; }
+  const result = await safePost("/api/upload", new FormData(form));
+  if (result) { notice.textContent = `Added ${result.title}.`; form.reset(); }
 });
-
 const events = new EventSource(`${base}/api/events`);
 events.addEventListener("queue", event => {
-  connection.textContent = "Live";
+  connected = true;
+  $("#connection").textContent = "Live session";
   render(JSON.parse(event.data));
 });
 events.addEventListener("ended", () => {
-  connection.textContent = "This session has ended.";
+  ended = true;
+  connected = false;
+  $("#connection").textContent = "Session ended";
+  notice.textContent = "This session has ended. Join a new session from Discord to play more music.";
   events.close();
-  document.querySelectorAll("button, input").forEach(element => element.disabled = true);
+  syncControls();
 });
-events.onerror = () => {
-  connection.textContent = "Reconnecting…";
-};
-
+events.onerror = () => { connected = false; $("#connection").textContent = "Reconnecting…"; syncControls(); };
+syncControls();
 setInterval(renderProgress, 500);

@@ -131,7 +131,7 @@ def register_music_commands(
         session = manager.get(interaction.guild.id)
         web_url = session_web_url(session)
         if existing_token is None and web_url is not None:
-            message += f"\nControl this session: <{web_url}>"
+            message += f"\nControl this session [here]({web_url})."
         await interaction.followup.send(message)
 
     @music_group.command(name="pause", description="Pause the current track")
@@ -214,7 +214,7 @@ def register_music_commands(
         message = messages[status]
         web_url = session_web_url(session)
         if web_url is not None:
-            message += f"\nControl this session: <{web_url}>"
+            message += f"\nControl this session [here]({web_url})."
         await interaction.followup.send(message)
 
     @music_group.command(name="leave", description="Leave and clear the queue")

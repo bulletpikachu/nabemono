@@ -67,6 +67,37 @@ class MusicWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b'"title":"Current"', data_line)
         self.assertEqual("no-referrer", response.headers["Referrer-Policy"])
 
+    async def test_history_is_shared_and_not_duplicated_by_playback_callback(self):
+        track = self.session.current
+        self.session.queue.clear()
+        await self.session.skip()
+        await self.session._finish_track(track, None)
+        response = await self.client.get("/s/active-token/api/queue")
+        history = (await response.json())["history"]
+        self.assertEqual(1, len(history))
+        self.assertEqual("Current", history[0]["title"])
+        self.assertEqual("skipped", history[0]["outcome"])
+        self.assertNotIn("path", history[0])
+
+    async def test_finished_and_failed_tracks_are_newest_first(self):
+        self.session.queue.clear()
+        await self.session._finish_track(self.session.current, None)
+        self.session.current = Track(url="https://youtu.be/dQw4w9WgXcQ", title="Failed")
+        await self.session._finish_track(self.session.current, RuntimeError("test failure"))
+        history = self.session.snapshot()["history"]
+        self.assertEqual(["failed", "played"], [item["outcome"] for item in history])
+        self.assertEqual("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", history[0]["artwork_url"])
+
+    async def test_artwork_and_artist_are_exposed_without_local_paths(self):
+        self.session.current.artwork_url = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        self.session.current.artist = "Artist"
+        response = await self.client.get("/s/active-token/api/queue")
+        current = (await response.json())["current"]
+        self.assertEqual("Artist", current["artist"])
+        self.assertEqual(self.session.current.artwork_url, current["artwork_url"])
+        self.assertNotIn("path", current)
+        self.assertIn("https://i.ytimg.com", response.headers["Content-Security-Policy"])
+
     async def test_expired_token_returns_404(self):
         await self.session.close()
 
