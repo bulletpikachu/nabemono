@@ -152,7 +152,6 @@ function render(nextState) {
   const current = state.current;
   $("#now-title").textContent = current?.title || "Nothing playing yet.";
   $("#now-artist").textContent = current?.artist || "";
-  $("#now-requester").textContent = current?.requested_by ? `Requested by ${current.requested_by}` : current ? "" : "Add a track to start listening.";
   $("#playback-status").textContent = current?.paused ? "Paused" : current && current.elapsed_seconds == null ? "Loading track" : "Now playing";
   const url = current?.artwork_url || "";
   artwork.alt = current?.title ? `Artwork for ${current.title}` : "";
@@ -207,17 +206,15 @@ $("#upload-form").addEventListener("submit", async event => {
 const events = new EventSource(`${base}/api/events`);
 events.addEventListener("queue", event => {
   connected = true;
-  $("#connection").textContent = "Live session";
   render(JSON.parse(event.data));
 });
 events.addEventListener("ended", () => {
   ended = true;
   connected = false;
-  $("#connection").textContent = "Session ended";
   notice.textContent = "This session has ended. Join a new session from Discord to play more music.";
   events.close();
   syncControls();
 });
-events.onerror = () => { connected = false; $("#connection").textContent = "Reconnecting…"; syncControls(); };
+events.onerror = () => { connected = false; syncControls(); };
 syncControls();
 setInterval(renderProgress, 500);
