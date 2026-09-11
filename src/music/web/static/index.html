@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nabemono Music</title>
+  <link rel="stylesheet" href="/assets/music.css">
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">Nabemono</p>
+      <h1>Music session</h1>
+      <p id="connection" class="muted">Connecting…</p>
+    </header>
+
+    <section class="now-playing" aria-labelledby="now-title">
+      <div>
+        <p class="eyebrow">Now playing</p>
+        <h2 id="now-title">Nothing yet</h2>
+        <p id="now-requester" class="muted"></p>
+      </div>
+      <div class="controls">
+        <button id="pause" type="button">Pause</button>
+        <button id="resume" type="button">Resume</button>
+        <button id="skip" type="button">Skip</button>
+      </div>
+      <progress id="progress" max="1" value="0"></progress>
+      <p id="timing" class="muted">0:00</p>
+    </section>
+
+    <section>
+      <h2>Add music</h2>
+      <form id="youtube-form">
+        <label for="youtube-url">YouTube video or playlist URL</label>
+        <div class="form-row">
+          <input id="youtube-url" name="url" type="url" required
+                 placeholder="https://youtube.com/watch?v=…">
+          <button type="submit">Add</button>
+        </div>
+      </form>
+      <form id="upload-form">
+        <label for="audio-file">Local audio file (up to 50 MB)</label>
+        <div class="form-row">
+          <input id="audio-file" name="file" type="file" required
+                 accept=".mp3,.flac,.wav,.ogg,.m4a,.opus,.webm,audio/*">
+          <button type="submit">Upload</button>
+        </div>
+      </form>
+      <p id="notice" role="status" class="muted"></p>
+    </section>
+
+    <section>
+      <div class="queue-heading">
+        <h2>Up next</h2>
+        <p id="remaining" class="muted"></p>
+      </div>
+      <ol id="queue" class="queue"></ol>
+      <p id="empty-queue" class="muted">The queue is empty.</p>
+    </section>
+  </main>
+  <script src="/assets/music.js" defer></script>
+</body>
+</html>

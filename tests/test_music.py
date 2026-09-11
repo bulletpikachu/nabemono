@@ -1,6 +1,8 @@
 import shlex
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -9,6 +11,7 @@ from discord.ext import commands
 
 from src.music import (
     EnqueueResult,
+    MusicManager,
     MusicSession,
     Track,
     YoutubeSelection,
@@ -304,6 +307,14 @@ class QueueManagementTests(unittest.TestCase):
         )
         self.assertFalse(self.session.swap_queued(1, 9))
 
+    def test_move_reinserts_track_at_one_based_position(self):
+        self.assertTrue(self.session.move_queued(1, 3))
+        self.assertEqual(
+            [track.title for track in self.session.queue],
+            ["Second", "Third", "First"],
+        )
+        self.assertFalse(self.session.move_queued(1, 9))
+
     def test_snapshot_returns_structured_queue_state(self):
         self.session.playback_started_at = time.monotonic() - 10
 
@@ -363,6 +374,18 @@ class FakeVoiceClient:
         self.moved_to = channel
         self.channel = channel
 
+    def is_playing(self):
+        return False
+
+    def is_paused(self):
+        return False
+
+    def stop(self):
+        pass
+
+    async def disconnect(self, force=False):
+        self.connected = False
+
 
 class ConnectTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -414,6 +437,95 @@ class ConnectTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(existing.moved_to, other)
         self.assertIs(self.session.voice_client, existing)
         self.assertEqual(0, other.connect_calls)
+
+    async def test_manager_indexes_and_expires_session_token(self):
+        manager = MusicManager()
+        guild = SimpleNamespace(id=5, voice_client=None)
+        session = manager.get_or_create(guild)
+
+        await session.connect(FakeChannel(10))
+
+        self.assertIsNotNone(session.token)
+        self.assertIs(manager.get_by_token(session.token), session)
+        token = session.token
+        await session.close()
+        self.assertIsNone(manager.get_by_token(token))
+
+
+class LocalTrackCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_remove_and_close_delete_local_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first_path = Path(directory) / "first.mp3"
+            second_path = Path(directory) / "second.mp3"
+            first_path.write_bytes(b"first")
+            second_path.write_bytes(b"second")
+            session = MusicSession(
+                SimpleNamespace(id=1, voice_client=None),
+                lambda: None,
+            )
+            session.queue.extend(
+                [
+                    Track(
+                        url="local:first",
+                        title="First",
+                        source="local",
+                        path=str(first_path),
+                    ),
+                    Track(
+                        url="local:second",
+                        title="Second",
+                        source="local",
+                        path=str(second_path),
+                    ),
+                ]
+            )
+
+            await session.remove_queued(1)
+            self.assertFalse(first_path.exists())
+            self.assertTrue(second_path.exists())
+
+            await session.close()
+            self.assertFalse(second_path.exists())
+
+    async def test_skip_deletes_current_local_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "current.mp3"
+            path.write_bytes(b"audio")
+            session = MusicSession(
+                SimpleNamespace(id=1, voice_client=None),
+                lambda: None,
+            )
+            session.current = Track(
+                url="local:current",
+                title="Current",
+                source="local",
+                path=str(path),
+            )
+
+            self.assertTrue(await session.skip())
+            self.assertFalse(path.exists())
+            self.assertIsNone(session.current)
+
+    async def test_failed_track_deletes_current_local_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "failed.mp3"
+            path.write_bytes(b"audio")
+            session = MusicSession(
+                SimpleNamespace(id=1, voice_client=None),
+                lambda: None,
+            )
+            track = Track(
+                url="local:failed",
+                title="Failed",
+                source="local",
+                path=str(path),
+            )
+            session.current = track
+
+            await session._finish_track(track, RuntimeError("failed"))
+
+            self.assertFalse(path.exists())
+            self.assertIsNone(session.current)
 
 
 class CommandRegistrationTests(unittest.TestCase):

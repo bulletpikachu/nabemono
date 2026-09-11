@@ -25,11 +25,19 @@ async def enqueue_youtube(
     session = manager.get_or_create(guild)
     try:
         await session.connect(voice_channel)
-        result = session.enqueue(
-            selection.tracks,
-            text_channel,
-            requester=requester,
-        )
+        enqueue_tracks = getattr(session, "enqueue_tracks", None)
+        if enqueue_tracks is not None:
+            result = await enqueue_tracks(
+                selection.tracks,
+                text_channel,
+                requester=requester,
+            )
+        else:
+            result = session.enqueue(
+                selection.tracks,
+                text_channel,
+                requester=requester,
+            )
     except Exception:
         if session.current is None and not session.queue:
             await session.close()

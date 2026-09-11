@@ -21,4 +21,6 @@ COPY --chown=nabemono:nabemono . .
 
 USER nabemono
 
+EXPOSE 8080
+
 CMD ["python", "-m", "src.main"]

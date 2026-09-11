@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Literal
+from uuid import uuid4
 
 
 @dataclass
@@ -11,6 +13,15 @@ class Track:
     duration: float | None = None
     requested_by_id: int | None = None
     requested_by_name: str | None = None
+    id: str = ""
+    source: Literal["youtube", "local"] = "youtube"
+    path: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            self.id = uuid4().hex
+        if self.source == "local" and not self.path:
+            raise ValueError("Local tracks require a filesystem path.")
 
 
 @dataclass

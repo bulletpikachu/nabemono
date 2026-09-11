@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import discord
@@ -24,14 +26,19 @@ logger = logging.getLogger(__name__)
 
 def _track_payload(track: Track) -> dict[str, Any]:
     return {
+        "id": track.id,
+        "source": track.source,
         "title": track.title,
-        "url": track.url,
+        "url": track.url if track.source == "youtube" else None,
         "duration_seconds": track.duration,
+        "requested_by": track.requested_by_name,
     }
 
 
 def _format_track_link(track: Track, elapsed: float | None = None) -> str:
     label = discord.utils.escape_markdown(format_track_label(track, elapsed=elapsed))
+    if track.source == "local":
+        return label
     return f"[{label}](<{track.url}>)"
 
 
@@ -40,15 +47,21 @@ class MusicSession:
         self,
         guild: discord.Guild,
         on_close: Callable[[], None],
+        on_token: Callable[[MusicSession], None] | None = None,
     ) -> None:
         self.guild = guild
         self.on_close = on_close
+        self.on_token = on_token
         self.queue: deque[Track] = deque()
         self.current: Track | None = None
         self.voice_client: discord.VoiceClient | None = None
         self.text_channel: discord.abc.Messageable | None = None
         self.connect_lock = asyncio.Lock()
+        self.mutation_lock = asyncio.Lock()
         self.closed = False
+        self.token: str | None = None
+        self.revision = 0
+        self._subscribers: set[asyncio.Queue[None]] = set()
         self.playback_started_at: float | None = None
         self.pause_started_at: float | None = None
         self.paused_duration = 0.0
@@ -82,6 +95,7 @@ class MusicSession:
             if existing is not None and existing.is_connected():
                 if existing.channel.id == channel.id:
                     self.voice_client = existing
+                    self._ensure_token()
                     return "already_here"
                 if not move:
                     raise RuntimeError(
@@ -94,6 +108,7 @@ class MusicSession:
                         "Could not connect to that voice channel."
                     ) from error
                 self.voice_client = existing
+                self._ensure_token()
                 return "moved"
 
             try:
@@ -106,12 +121,34 @@ class MusicSession:
                 raise RuntimeError(
                     "Could not connect to that voice channel."
                 ) from error
+            self._ensure_token()
             return "joined"
+
+    def _ensure_token(self) -> str:
+        if self.token is None:
+            self.token = secrets.token_urlsafe(32)
+            if self.on_token is not None:
+                self.on_token(self)
+        return self.token
+
+    def subscribe(self) -> asyncio.Queue[None]:
+        queue: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
+        self._subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[None]) -> None:
+        self._subscribers.discard(queue)
+
+    def _notify(self) -> None:
+        self.revision += 1
+        for queue in tuple(self._subscribers):
+            if queue.empty():
+                queue.put_nowait(None)
 
     def enqueue(
         self,
         tracks: Sequence[Track],
-        text_channel: discord.abc.Messageable,
+        text_channel: discord.abc.Messageable | None,
         requester: object | None = None,
     ) -> EnqueueResult:
         if self.closed:
@@ -140,40 +177,65 @@ class MusicSession:
             self.current = track_list[0]
             self.queue.extend(track_list[1:])
             asyncio.create_task(self._start_track(track_list[0]))
+            self._notify()
             return EnqueueResult(started=True, count=len(track_list), position=0)
 
         self.queue.extend(track_list)
+        self._notify()
         return EnqueueResult(
             started=False,
             count=len(track_list),
             position=len(self.queue) - len(track_list) + 1,
         )
 
+    async def enqueue_tracks(
+        self,
+        tracks: Sequence[Track],
+        text_channel: discord.abc.Messageable | None,
+        requester: object | None = None,
+    ) -> EnqueueResult:
+        async with self.mutation_lock:
+            return self.enqueue(tracks, text_channel, requester=requester)
+
     async def _start_track(self, track: Track) -> None:
+        source: discord.AudioSource | None = None
+        source_started = False
         try:
-            stream_url, title, http_headers, audio_codec, duration = (
-                await asyncio.to_thread(resolve_youtube_audio, track.url)
-            )
+            if track.source == "local":
+                if track.path is None:
+                    raise RuntimeError("Local track has no file.")
+                title = track.title or Path(track.path).name
+                duration = track.duration
+                source = discord.FFmpegOpusAudio(
+                    track.path,
+                    options="-vn",
+                    bitrate=192,
+                )
+            else:
+                stream_url, title, http_headers, audio_codec, duration = (
+                    await asyncio.to_thread(resolve_youtube_audio, track.url)
+                )
+                ffmpeg_options = (
+                    {"codec": "copy"}
+                    if audio_codec == "opus"
+                    else {"bitrate": 192}
+                )
+                source = discord.FFmpegOpusAudio(
+                    stream_url,
+                    before_options=build_ffmpeg_before_options(http_headers),
+                    options="-vn",
+                    **ffmpeg_options,
+                )
             if self.closed or self.current is not track:
+                source.cleanup()
+                self._cleanup_track_file(track)
                 return
 
             track.title = title
             if duration is not None:
                 track.duration = duration
-            ffmpeg_options = (
-                {"codec": "copy"}
-                if audio_codec == "opus"
-                else {"bitrate": 192}
-            )
-            source = discord.FFmpegOpusAudio(
-                stream_url,
-                before_options=build_ffmpeg_before_options(http_headers),
-                options="-vn",
-                **ffmpeg_options,
-            )
 
             if self.voice_client is None or not self.voice_client.is_connected():
-                source.cleanup()
                 raise RuntimeError("The bot is no longer connected to voice.")
 
             loop = asyncio.get_running_loop()
@@ -187,6 +249,8 @@ class MusicSession:
             self._reset_playback_clock()
             self.playback_started_at = time.monotonic()
             self.voice_client.play(source, after=after_playback)
+            source_started = True
+            self._notify()
             music_telemetry.record(
                 "played",
                 guild_id=self.guild.id,
@@ -196,9 +260,11 @@ class MusicSession:
                 f"Now playing: **{discord.utils.escape_markdown(title)[:250]}**"
             )
         except Exception as error:
-            logger.exception("Could not play %s", track.url)
+            if source is not None and not source_started:
+                source.cleanup()
+            logger.exception("Could not play %s", track.url or track.path)
             await self._send_notice(
-                "Could not stream that YouTube URL. Skipping it."
+                "Could not play that track. Skipping it."
             )
             await self._finish_track(track, error)
 
@@ -207,9 +273,16 @@ class MusicSession:
         track: Track,
         error: Exception | None,
     ) -> None:
-        if self.closed or self.current is not track:
-            return
+        async with self.mutation_lock:
+            if self.closed or self.current is not track:
+                return
+            self._finish_track_locked(track, error)
 
+    def _finish_track_locked(
+        self,
+        track: Track,
+        error: Exception | None,
+    ) -> None:
         if error is not None:
             logger.error("Playback failed in guild %s: %s", self.guild.id, error)
             music_telemetry.record(
@@ -218,30 +291,33 @@ class MusicSession:
                 track=track,
             )
 
+        self._cleanup_track_file(track)
         self.current = None
         self._reset_playback_clock()
         if self.queue:
             next_track = self.queue.popleft()
             self.current = next_track
             asyncio.create_task(self._start_track(next_track))
+        self._notify()
 
     async def skip(self) -> bool:
-        if self.current is None:
-            return False
+        async with self.mutation_lock:
+            if self.current is None:
+                return False
 
-        track = self.current
-        music_telemetry.record(
-            "skipped",
-            guild_id=self.guild.id,
-            track=track,
-        )
-        if self.voice_client is not None and (
-            self.voice_client.is_playing() or self.voice_client.is_paused()
-        ):
-            self.voice_client.stop()
+            track = self.current
+            music_telemetry.record(
+                "skipped",
+                guild_id=self.guild.id,
+                track=track,
+            )
+            if self.voice_client is not None and (
+                self.voice_client.is_playing() or self.voice_client.is_paused()
+            ):
+                self.voice_client.stop()
 
-        await self._finish_track(track, None)
-        return True
+            self._finish_track_locked(track, None)
+            return True
 
     def pause(self) -> str:
         voice_client = self.voice_client
@@ -254,7 +330,12 @@ class MusicSession:
 
         voice_client.pause()
         self.pause_started_at = time.monotonic()
+        self._notify()
         return "paused"
+
+    async def pause_async(self) -> str:
+        async with self.mutation_lock:
+            return self.pause()
 
     def resume(self) -> str:
         voice_client = self.voice_client
@@ -265,7 +346,27 @@ class MusicSession:
         if self.pause_started_at is not None:
             self.paused_duration += time.monotonic() - self.pause_started_at
             self.pause_started_at = None
+        self._notify()
         return "resumed"
+
+    async def resume_async(self) -> str:
+        async with self.mutation_lock:
+            return self.resume()
+
+    @staticmethod
+    def _cleanup_track_file(track: Track) -> None:
+        if track.source != "local" or not track.path:
+            return
+        try:
+            path = Path(track.path)
+            path.unlink(missing_ok=True)
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+        except OSError:
+            logger.warning("Could not delete local track %s", track.path)
+        track.path = None
 
     def remove_from_queue(self, number: int) -> Track | None:
         if number < 1 or number > len(self.queue):
@@ -274,7 +375,13 @@ class MusicSession:
         items = list(self.queue)
         removed = items.pop(number - 1)
         self.queue = deque(items)
+        self._cleanup_track_file(removed)
+        self._notify()
         return removed
+
+    async def remove_queued(self, number: int) -> Track | None:
+        async with self.mutation_lock:
+            return self.remove_from_queue(number)
 
     def swap_queued(self, first: int, second: int) -> bool:
         count = len(self.queue)
@@ -286,7 +393,29 @@ class MusicSession:
         items = list(self.queue)
         items[first - 1], items[second - 1] = items[second - 1], items[first - 1]
         self.queue = deque(items)
+        self._notify()
         return True
+
+    async def swap_queued_async(self, first: int, second: int) -> bool:
+        async with self.mutation_lock:
+            return self.swap_queued(first, second)
+
+    def move_queued(self, source: int, destination: int) -> bool:
+        count = len(self.queue)
+        if not (1 <= source <= count and 1 <= destination <= count):
+            return False
+        if source == destination:
+            return True
+        items = list(self.queue)
+        track = items.pop(source - 1)
+        items.insert(destination - 1, track)
+        self.queue = deque(items)
+        self._notify()
+        return True
+
+    async def move_queued_async(self, source: int, destination: int) -> bool:
+        async with self.mutation_lock:
+            return self.move_queued(source, destination)
 
     def snapshot(self) -> dict[str, Any]:
         current = None
@@ -304,6 +433,7 @@ class MusicSession:
         )
 
         return {
+            "revision": self.revision,
             "status": (
                 "empty"
                 if current is None and not self.queue
@@ -376,14 +506,21 @@ class MusicSession:
             pass
 
     async def close(self) -> None:
-        if self.closed:
-            return
+        async with self.mutation_lock:
+            if self.closed:
+                return
 
-        self.closed = True
-        self.queue.clear()
-        self.current = None
-        self._reset_playback_clock()
-        self.on_close()
+            self.closed = True
+            tracks = ([self.current] if self.current is not None else []) + list(
+                self.queue
+            )
+            for track in tracks:
+                self._cleanup_track_file(track)
+            self.queue.clear()
+            self.current = None
+            self._reset_playback_clock()
+            self._notify()
+            self.on_close()
 
         if self.voice_client is not None:
             if self.voice_client.is_playing() or self.voice_client.is_paused():
@@ -395,20 +532,44 @@ class MusicSession:
 class MusicManager:
     def __init__(self) -> None:
         self.sessions: dict[int, MusicSession] = {}
+        self.sessions_by_token: dict[str, MusicSession] = {}
 
     def get(self, guild_id: int) -> MusicSession | None:
         return self.sessions.get(guild_id)
+
+    def get_by_token(self, token: str) -> MusicSession | None:
+        session = self.sessions_by_token.get(token)
+        if session is None or session.closed:
+            return None
+        return session
 
     def get_or_create(self, guild: discord.Guild) -> MusicSession:
         session = self.sessions.get(guild.id)
         if session is None:
             guild_id = guild.id
+
+            def remove_session() -> None:
+                removed = self.sessions.pop(guild_id, None)
+                if removed is not None and removed.token is not None:
+                    self.sessions_by_token.pop(removed.token, None)
+
+            def index_token(connected: MusicSession) -> None:
+                if connected.token is not None:
+                    self.sessions_by_token[connected.token] = connected
+
             session = MusicSession(
                 guild,
-                lambda: self.sessions.pop(guild_id, None),
+                remove_session,
+                index_token,
             )
             self.sessions[guild_id] = session
         return session
+
+    async def close_all(self) -> None:
+        await asyncio.gather(
+            *(session.close() for session in tuple(self.sessions.values())),
+            return_exceptions=True,
+        )
 
 
 music_manager = MusicManager()

@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from src.config import MUSIC_WEB_BASE_URL
 from src.music.context import voice_channel_from_user
 from src.music.models import EnqueueResult, YoutubeSelection
 from src.music.player import MusicManager, music_manager
@@ -13,6 +14,13 @@ from src.music.service import enqueue_youtube
 from src.music.youtube import MAX_PLAYLIST_TRACKS, is_youtube_url
 
 logger = logging.getLogger(__name__)
+
+
+def session_web_url(session: object) -> str | None:
+    token = getattr(session, "token", None)
+    if not MUSIC_WEB_BASE_URL or not token:
+        return None
+    return f"{MUSIC_WEB_BASE_URL}/s/{token}"
 
 
 def play_confirmation(
@@ -99,6 +107,8 @@ def register_music_commands(
             )
             return
 
+        existing = manager.get(interaction.guild.id)
+        existing_token = existing.token if existing is not None else None
         await interaction.response.defer(thinking=True)
         try:
             selection, result = await enqueue_youtube(
@@ -117,7 +127,12 @@ def register_music_commands(
             )
             return
 
-        await interaction.followup.send(play_confirmation(result, selection))
+        message = play_confirmation(result, selection)
+        session = manager.get(interaction.guild.id)
+        web_url = session_web_url(session)
+        if existing_token is None and web_url is not None:
+            message += f"\nControl this session: <{web_url}>"
+        await interaction.followup.send(message)
 
     @music_group.command(name="pause", description="Pause the current track")
     async def pause(interaction: discord.Interaction) -> None:
@@ -126,7 +141,11 @@ def register_music_commands(
             return
 
         session = manager.get(guild.id)
-        status = session.pause() if session is not None else "not_playing"
+        status = (
+            await session.pause_async()
+            if session is not None
+            else "not_playing"
+        )
         messages = {
             "paused": "Paused.",
             "already_paused": "Already paused.",
@@ -141,7 +160,11 @@ def register_music_commands(
             return
 
         session = manager.get(guild.id)
-        status = session.resume() if session is not None else "not_paused"
+        status = (
+            await session.resume_async()
+            if session is not None
+            else "not_paused"
+        )
         await interaction.response.send_message(
             "Resumed." if status == "resumed" else "Nothing is paused."
         )
@@ -171,6 +194,7 @@ def register_music_commands(
         session = manager.get_or_create(voice_channel.guild)
         try:
             status = await session.connect(voice_channel, move=True)
+            session.text_channel = interaction.channel
         except Exception:
             if session.current is None and not session.queue:
                 await session.close()
@@ -187,7 +211,11 @@ def register_music_commands(
             "already_here": f"Already in **{name}**.",
             "moved": f"Moved to **{name}**.",
         }
-        await interaction.followup.send(messages[status])
+        message = messages[status]
+        web_url = session_web_url(session)
+        if web_url is not None:
+            message += f"\nControl this session: <{web_url}>"
+        await interaction.followup.send(message)
 
     @music_group.command(name="leave", description="Leave and clear the queue")
     async def leave(interaction: discord.Interaction) -> None:
@@ -227,7 +255,11 @@ def register_music_commands(
             return
 
         session = manager.get(guild.id)
-        removed = session.remove_from_queue(number) if session is not None else None
+        removed = (
+            await session.remove_queued(number)
+            if session is not None
+            else None
+        )
         if removed is None:
             await interaction.response.send_message(
                 "That queue position does not exist.",
@@ -256,7 +288,7 @@ def register_music_commands(
 
         session = manager.get(guild.id)
         swapped = (
-            session.swap_queued(first, second)
+            await session.swap_queued_async(first, second)
             if session is not None
             else False
         )

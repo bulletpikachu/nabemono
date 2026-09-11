@@ -9,6 +9,10 @@ from src.config import (
     MEMORY_EXTRACT_CONTEXT_MESSAGES,
     MEMORY_MIN_SCORE,
     MEMORY_TOP_K,
+    MUSIC_UPLOAD_DIR,
+    MUSIC_WEB_BASE_URL,
+    MUSIC_WEB_HOST,
+    MUSIC_WEB_PORT,
     TOKEN,
 )
 from src.short_term_memory import MemoryManager
@@ -21,6 +25,8 @@ from src.long_term_memory import LongTermMemory
 from src.memory_extractor import extract_memory
 from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
 from src.music.commands import register_music_commands
+from src.music.player import music_manager
+from src.music.web import MusicWebServer
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -28,9 +34,29 @@ from datetime import datetime, timezone
 intents = discord.Intents.default()
 intents.message_content = True
 
-client = commands.Bot(
-    command_prefix="!",
-    intents=intents)
+
+class NabemonoBot(commands.Bot):
+    def __init__(self) -> None:
+        super().__init__(command_prefix="!", intents=intents)
+        self.music_web = MusicWebServer(
+            music_manager,
+            MUSIC_WEB_HOST,
+            MUSIC_WEB_PORT,
+            MUSIC_UPLOAD_DIR,
+            MUSIC_WEB_BASE_URL,
+        )
+
+    async def setup_hook(self) -> None:
+        await super().setup_hook()
+        await self.music_web.start()
+
+    async def close(self) -> None:
+        await music_manager.close_all()
+        await self.music_web.close()
+        await super().close()
+
+
+client = NabemonoBot()
 register_music_commands(client)
 
 response_memory = MemoryManager(max_messages=10)
@@ -118,6 +144,16 @@ async def on_ready():
 
     print(f"Logged in as {client.user}")
     asyncio.create_task(_prepare_wikipedia())
+
+
+@client.event
+async def on_voice_state_update(member, before, after):
+    if client.user is None or member.id != client.user.id:
+        return
+    if before.channel is not None and after.channel is None:
+        session = music_manager.get(member.guild.id)
+        if session is not None:
+            await session.close()
 
 
 @client.tree.command(name="clear", description="clears nabemono's short term memory.")
