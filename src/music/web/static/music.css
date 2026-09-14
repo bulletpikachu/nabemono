@@ -449,6 +449,34 @@ input::file-selector-button {
   font-size:14px
 }
 
+.station-list {
+  margin-top:20px;
+  border-top:1px solid var(--line)
+}
+
+.station-item {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:24px;
+  padding:20px 0;
+  border-bottom:1px solid var(--line)
+}
+
+.station-item h3 {
+  margin:0;
+  font-size:16px;
+  font-weight:500
+}
+
+.station-item p {
+  margin:4px 0 0
+}
+
+#radio-resume {
+  margin-top:20px
+}
+
 footer {
   border-top:1px solid var(--line);
   margin-top:56px;

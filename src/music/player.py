@@ -18,6 +18,7 @@ from src.music.models import (
     format_track_label,
     remaining_queue_seconds,
 )
+from src.music.radio import RadioStation
 from src.music.telemetry import music_telemetry
 from src.music.youtube import build_ffmpeg_before_options, resolve_youtube_audio, youtube_artwork
 
@@ -57,6 +58,11 @@ class MusicSession:
         self.queue: deque[Track] = deque()
         self.history: list[dict[str, Any]] = []
         self.current: Track | None = None
+        self.radio_station: RadioStation | None = None
+        self.radio_started_at: float | None = None
+        self.interrupted_track: Track | None = None
+        self.interrupted_elapsed = 0.0
+        self.interrupted_paused = False
         self.voice_client: discord.VoiceClient | None = None
         self.text_channel: discord.abc.Messageable | None = None
         self.connect_lock = asyncio.Lock()
@@ -64,6 +70,7 @@ class MusicSession:
         self.closed = False
         self.token: str | None = None
         self.revision = 0
+        self.playback_generation = 0
         self._subscribers: set[asyncio.Queue[None]] = set()
         self.playback_started_at: float | None = None
         self.pause_started_at: float | None = None
@@ -176,6 +183,15 @@ class MusicSession:
                 track=track,
             )
 
+        if self.radio_station is not None:
+            self.queue.extend(track_list)
+            self._notify()
+            return EnqueueResult(
+                started=False,
+                count=len(track_list),
+                position=len(self.queue) - len(track_list) + 1,
+            )
+
         if self.current is None:
             self.current = track_list[0]
             self.queue.extend(track_list[1:])
@@ -200,7 +216,13 @@ class MusicSession:
         async with self.mutation_lock:
             return self.enqueue(tracks, text_channel, requester=requester)
 
-    async def _start_track(self, track: Track) -> None:
+    async def _start_track(
+        self,
+        track: Track,
+        *,
+        start_at: float = 0.0,
+        start_paused: bool = False,
+    ) -> None:
         source: discord.AudioSource | None = None
         source_started = False
         try:
@@ -211,6 +233,9 @@ class MusicSession:
                 duration = track.duration
                 source = discord.FFmpegOpusAudio(
                     track.path,
+                    before_options=(
+                        f"-ss {start_at:.3f}" if start_at > 0 else None
+                    ),
                     options="-vn",
                     bitrate=192,
                 )
@@ -223,15 +248,19 @@ class MusicSession:
                     if audio_codec == "opus"
                     else {"bitrate": 192}
                 )
+                before_options = build_ffmpeg_before_options(http_headers)
+                if start_at > 0:
+                    before_options += f" -ss {start_at:.3f}"
                 source = discord.FFmpegOpusAudio(
                     stream_url,
-                    before_options=build_ffmpeg_before_options(http_headers),
+                    before_options=before_options,
                     options="-vn",
                     **ffmpeg_options,
                 )
             if self.closed or self.current is not track:
                 source.cleanup()
-                self._cleanup_track_file(track)
+                if self.interrupted_track is not track:
+                    self._cleanup_track_file(track)
                 return
 
             track.title = title
@@ -242,17 +271,22 @@ class MusicSession:
                 raise RuntimeError("The bot is no longer connected to voice.")
 
             loop = asyncio.get_running_loop()
+            self.playback_generation += 1
+            generation = self.playback_generation
 
             def after_playback(error: Exception | None) -> None:
                 loop.call_soon_threadsafe(
                     asyncio.create_task,
-                    self._finish_track(track, error),
+                    self._finish_track(track, error, generation),
                 )
 
             self._reset_playback_clock()
-            self.playback_started_at = time.monotonic()
+            self.playback_started_at = time.monotonic() - max(0.0, start_at)
             self.voice_client.play(source, after=after_playback)
             source_started = True
+            if start_paused:
+                self.voice_client.pause()
+                self.pause_started_at = time.monotonic()
             self._notify()
             music_telemetry.record(
                 "played",
@@ -271,13 +305,155 @@ class MusicSession:
             )
             await self._finish_track(track, error)
 
+    async def start_radio(self, station: RadioStation) -> str:
+        async with self.mutation_lock:
+            if self.closed:
+                raise RuntimeError("This music session has already ended.")
+            voice_client = self.voice_client
+            if voice_client is None or not voice_client.is_connected():
+                raise RuntimeError("The bot is no longer connected to voice.")
+            if self.radio_station == station:
+                return "already_playing"
+
+            if self.radio_station is None:
+                self.interrupted_track = self.current
+                self.interrupted_elapsed = self.elapsed_seconds() or 0.0
+                self.interrupted_paused = self.pause_started_at is not None
+                self.current = None
+                self._reset_playback_clock()
+            else:
+                self.radio_station = None
+
+            self.playback_generation += 1
+            if voice_client.is_playing() or voice_client.is_paused():
+                voice_client.stop()
+
+            self.radio_station = station
+            self.radio_started_at = time.monotonic()
+            asyncio.create_task(self._start_radio(station))
+            self._notify()
+            return "playing"
+
+    async def _start_radio(self, station: RadioStation) -> None:
+        source: discord.AudioSource | None = None
+        source_started = False
+        generation = self.playback_generation
+        try:
+            source = discord.FFmpegOpusAudio(
+                station.stream_url,
+                before_options=(
+                    "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+                ),
+                options="-vn",
+                bitrate=192,
+            )
+            if self.closed or self.radio_station is not station:
+                source.cleanup()
+                return
+            voice_client = self.voice_client
+            if voice_client is None or not voice_client.is_connected():
+                raise RuntimeError("The bot is no longer connected to voice.")
+            loop = asyncio.get_running_loop()
+            self.playback_generation += 1
+            generation = self.playback_generation
+
+            def after_radio(error: Exception | None) -> None:
+                loop.call_soon_threadsafe(
+                    asyncio.create_task,
+                    self._finish_radio(station, error, generation),
+                )
+
+            voice_client.play(source, after=after_radio)
+            source_started = True
+            self.radio_started_at = time.monotonic()
+            self._notify()
+            await self._send_notice(
+                f"Now playing radio: **{discord.utils.escape_markdown(station.name)}**"
+            )
+        except Exception as error:
+            if source is not None and not source_started:
+                source.cleanup()
+            logger.exception("Could not play radio station %s", station.id)
+            await self._send_notice(
+                f"Could not play radio station **{station.name}**."
+            )
+            await self._finish_radio(station, error, generation)
+
+    async def _finish_radio(
+        self,
+        station: RadioStation,
+        error: Exception | None,
+        generation: int,
+    ) -> None:
+        async with self.mutation_lock:
+            if (
+                self.closed
+                or self.radio_station is not station
+                or generation != self.playback_generation
+            ):
+                return
+            if error is not None:
+                logger.error(
+                    "Radio playback failed in guild %s: %s",
+                    self.guild.id,
+                    error,
+                )
+            self.radio_station = None
+            self.radio_started_at = None
+            self._resume_interrupted_locked()
+
+    def _resume_interrupted_locked(self) -> None:
+        track = self.interrupted_track
+        start_at = self.interrupted_elapsed
+        start_paused = self.interrupted_paused
+        self.interrupted_track = None
+        self.interrupted_elapsed = 0.0
+        self.interrupted_paused = False
+        if track is None and self.queue:
+            track = self.queue.popleft()
+            start_at = 0.0
+            start_paused = False
+        if track is not None:
+            self.current = track
+            asyncio.create_task(
+                self._start_track(
+                    track,
+                    start_at=start_at,
+                    start_paused=start_paused,
+                )
+            )
+        self._notify()
+
+    async def stop_radio(self) -> bool:
+        async with self.mutation_lock:
+            if self.radio_station is None:
+                return False
+            self.radio_station = None
+            self.radio_started_at = None
+            self.playback_generation += 1
+            voice_client = self.voice_client
+            if voice_client is not None and (
+                voice_client.is_playing() or voice_client.is_paused()
+            ):
+                voice_client.stop()
+            self._resume_interrupted_locked()
+            return True
+
     async def _finish_track(
         self,
         track: Track,
         error: Exception | None,
+        generation: int | None = None,
     ) -> None:
         async with self.mutation_lock:
-            if self.closed or self.current is not track:
+            if (
+                self.closed
+                or self.current is not track
+                or (
+                    generation is not None
+                    and generation != self.playback_generation
+                )
+            ):
                 return
             self._finish_track_locked(track, error)
 
@@ -313,6 +489,17 @@ class MusicSession:
 
     async def skip(self) -> bool:
         async with self.mutation_lock:
+            if self.radio_station is not None:
+                self.radio_station = None
+                self.radio_started_at = None
+                self.playback_generation += 1
+                voice_client = self.voice_client
+                if voice_client is not None and (
+                    voice_client.is_playing() or voice_client.is_paused()
+                ):
+                    voice_client.stop()
+                self._resume_interrupted_locked()
+                return True
             if self.current is None:
                 return False
 
@@ -437,21 +624,47 @@ class MusicSession:
                 "paused": self.pause_started_at is not None,
             }
 
-        remaining_seconds, remaining_complete = remaining_queue_seconds(
-            self.current,
-            self.queue,
-            elapsed=self.elapsed_seconds(),
+        remaining_current = (
+            self.interrupted_track
+            if self.radio_station is not None
+            else self.current
         )
+        remaining_elapsed = (
+            self.interrupted_elapsed
+            if self.radio_station is not None
+            else self.elapsed_seconds()
+        )
+        remaining_seconds, remaining_complete = remaining_queue_seconds(
+            remaining_current,
+            self.queue,
+            elapsed=remaining_elapsed,
+        )
+        if self.radio_station is not None:
+            status = "radio"
+        elif current is None and not self.queue:
+            status = "empty"
+        elif current is not None and current["paused"]:
+            status = "paused"
+        else:
+            status = "playing"
 
         return {
             "revision": self.revision,
             "history": list(reversed(self.history)),
-            "status": (
-                "empty"
-                if current is None and not self.queue
-                else "paused"
-                if current is not None and current["paused"]
-                else "playing"
+            "status": status,
+            "radio": (
+                self.radio_station.public_payload()
+                if self.radio_station is not None
+                else None
+            ),
+            "interrupted": (
+                {
+                    **_track_payload(self.interrupted_track),
+                    "elapsed_seconds": self.interrupted_elapsed,
+                    "paused": self.interrupted_paused,
+                }
+                if self.interrupted_track is not None
+                else None
             ),
             "current": current,
             "queue": [
@@ -463,11 +676,22 @@ class MusicSession:
         }
 
     def describe_queue(self) -> str:
-        if self.current is None and not self.queue:
+        if (
+            self.radio_station is None
+            and self.current is None
+            and not self.queue
+        ):
             return "The queue is empty."
 
         lines: list[str] = []
-        if self.current is not None:
+        if self.radio_station is not None:
+            lines.append(f"Live radio: **{self.radio_station.name}**")
+            if self.interrupted_track is not None:
+                lines.append(
+                    "Resumes afterward: "
+                    f"{_format_track_link(self.interrupted_track)}"
+                )
+        elif self.current is not None:
             elapsed = self.elapsed_seconds()
             display_elapsed = 0.0 if elapsed is None else elapsed
             line = (
@@ -491,9 +715,17 @@ class MusicSession:
             )
 
         remaining_seconds, remaining_complete = remaining_queue_seconds(
-            self.current,
+            (
+                self.interrupted_track
+                if self.radio_station is not None
+                else self.current
+            ),
             self.queue,
-            elapsed=self.elapsed_seconds(),
+            elapsed=(
+                self.interrupted_elapsed
+                if self.radio_station is not None
+                else self.elapsed_seconds()
+            ),
         )
         remaining_label = format_duration(remaining_seconds) or "0:00"
         if lines:
@@ -523,13 +755,24 @@ class MusicSession:
                 return
 
             self.closed = True
-            tracks = ([self.current] if self.current is not None else []) + list(
-                self.queue
+            tracks = (
+                ([self.current] if self.current is not None else [])
+                + (
+                    [self.interrupted_track]
+                    if self.interrupted_track is not None
+                    else []
+                )
+                + list(self.queue)
             )
             for track in tracks:
                 self._cleanup_track_file(track)
             self.queue.clear()
             self.current = None
+            self.radio_station = None
+            self.radio_started_at = None
+            self.interrupted_track = None
+            self.interrupted_elapsed = 0.0
+            self.interrupted_paused = False
             self._reset_playback_clock()
             self._notify()
             self.on_close()
