@@ -9,3 +9,4 @@ numpy
 libzim
 yt-dlp
 python-docx
+tzdata
