@@ -15,6 +15,7 @@ services:
       MUSIC_WEB_PORT: 8080
       RESPONSE_ANALYTICS_PATH: /app/data/response_analytics.jsonl
       WIKIPEDIA_DIR: /app/data/wikipedia
+      REMINDERS_DB_PATH: /app/data/reminders.sqlite3
     ports:
       - "${MUSIC_WEB_PUBLISH_HOST:-127.0.0.1}:${MUSIC_WEB_PORT:-8080}:8080"
     volumes:
