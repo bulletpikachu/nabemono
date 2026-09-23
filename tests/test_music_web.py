@@ -48,13 +48,23 @@ class MusicWebTests(unittest.IsolatedAsyncioTestCase):
     async def test_controller_and_snapshot_require_active_token(self):
         response = await self.client.get("/s/active-token")
         self.assertEqual(200, response.status)
-        self.assertIn('href="#radio"', await response.text())
+        html = await response.text()
+        self.assertIn('href="#radio"', html)
+        self.assertIn('href="/assets/favicon.png"', html)
         self.assertEqual("no-referrer", response.headers["Referrer-Policy"])
         self.assertEqual("no-store", response.headers["Cache-Control"])
 
         response = await self.client.get("/s/missing/api/queue")
         self.assertEqual(404, response.status)
         self.assertEqual("DENY", response.headers["X-Frame-Options"])
+
+    async def test_favicon_is_served(self):
+        for path in ("/assets/favicon.png", "/favicon.ico"):
+            response = await self.client.get(path)
+            self.assertEqual(200, response.status, path)
+            self.assertEqual("image/png", response.content_type)
+            body = await response.read()
+            self.assertTrue(body.startswith(b"\x89PNG"), path)
 
     async def test_event_stream_sends_live_snapshot(self):
         response = await self.client.get("/s/active-token/api/events")

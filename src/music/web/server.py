@@ -142,6 +142,8 @@ class MusicWebApplication:
         app.router.add_get("/assets/music.css", self.stylesheet)
         app.router.add_get("/assets/music.js", self.javascript)
         app.router.add_get("/assets/noto-sans-mono.woff2", self.font)
+        app.router.add_get("/assets/favicon.png", self.favicon)
+        app.router.add_get("/favicon.ico", self.favicon)
         return app
 
     def _session(self, request: web.Request) -> MusicSession:
@@ -184,6 +186,9 @@ class MusicWebApplication:
 
     async def font(self, request: web.Request) -> web.FileResponse:
         return web.FileResponse(STATIC_DIR / "noto-sans-mono.woff2")
+
+    async def favicon(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(STATIC_DIR / "favicon.png")
 
     async def queue(self, request: web.Request) -> web.Response:
         return web.json_response(self._session(request).snapshot())
