@@ -353,7 +353,7 @@ async def on_message(message):
         await message.channel.send(stickers=[sticker])
         return
     
-    if client.user not in message.mentions:
+    if message.guild is not None and client.user not in message.mentions:
         return
     
     if message.content.lower().startswith("!"):
