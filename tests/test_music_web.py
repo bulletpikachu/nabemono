@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
@@ -48,6 +48,7 @@ class MusicWebTests(unittest.IsolatedAsyncioTestCase):
     async def test_controller_and_snapshot_require_active_token(self):
         response = await self.client.get("/s/active-token")
         self.assertEqual(200, response.status)
+        self.assertIn('href="#radio"', await response.text())
         self.assertEqual("no-referrer", response.headers["Referrer-Policy"])
         self.assertEqual("no-store", response.headers["Cache-Control"])
 
@@ -151,6 +152,41 @@ class MusicWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(200, response.status)
         self.assertEqual(1, (await response.json())["added"])
         self.assertEqual("Queued online", self.session.queue[-1].title)
+
+    async def test_radio_registry_does_not_expose_stream_urls(self):
+        response = await self.client.get("/s/active-token/api/radio")
+        payload = await response.json()
+
+        self.assertEqual(200, response.status)
+        self.assertEqual("kusc", payload["stations"][0]["id"])
+        self.assertNotIn("stream_url", payload["stations"][0])
+        self.assertNotIn("streamtheworld", await response.text())
+
+    async def test_starts_only_backend_configured_radio_station(self):
+        with patch.object(
+            self.session,
+            "start_radio",
+            new_callable=AsyncMock,
+            return_value="playing",
+        ) as start_radio:
+            response = await self.client.post(
+                "/s/active-token/api/radio/play",
+                json={"station_id": "kusc"},
+                headers=self.origin,
+            )
+
+        payload = await response.json()
+        self.assertEqual(200, response.status)
+        self.assertEqual("kusc", payload["station"]["id"])
+        self.assertNotIn("stream_url", payload["station"])
+        self.assertEqual("kusc", start_radio.await_args.args[0].id)
+
+        response = await self.client.post(
+            "/s/active-token/api/radio/play",
+            json={"station_id": "user-supplied-url"},
+            headers=self.origin,
+        )
+        self.assertEqual(400, response.status)
 
     async def test_uploads_validated_audio_and_removes_file(self):
         form = FormData()

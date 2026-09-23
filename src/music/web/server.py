@@ -12,6 +12,7 @@ from aiohttp import web
 
 from src.music.models import Track
 from src.music.player import MusicManager, MusicSession
+from src.music.radio import RADIO_STATIONS, get_radio_station
 from src.music.youtube import discover_youtube_tracks, is_youtube_url
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,9 @@ class MusicWebApplication:
         app.router.add_post("/s/{token}/api/skip", self.skip)
         app.router.add_post("/s/{token}/api/pause", self.pause)
         app.router.add_post("/s/{token}/api/resume", self.resume)
+        app.router.add_get("/s/{token}/api/radio", self.radio_stations)
+        app.router.add_post("/s/{token}/api/radio/play", self.play_radio)
+        app.router.add_post("/s/{token}/api/radio/stop", self.stop_radio)
         app.router.add_get("/assets/music.css", self.stylesheet)
         app.router.add_get("/assets/music.js", self.javascript)
         app.router.add_get("/assets/noto-sans-mono.woff2", self.font)
@@ -346,6 +350,43 @@ class MusicWebApplication:
         self._validate_origin(request)
         status = await self._session(request).resume_async()
         return web.json_response({"status": status})
+
+    async def radio_stations(self, request: web.Request) -> web.Response:
+        self._session(request)
+        return web.json_response(
+            {
+                "stations": [
+                    station.public_payload()
+                    for station in RADIO_STATIONS
+                ]
+            }
+        )
+
+    async def play_radio(self, request: web.Request) -> web.Response:
+        self._validate_origin(request)
+        session = self._session(request)
+        payload = await self._json(request)
+        station_id = str(payload.get("station_id", "")).strip()
+        station = get_radio_station(station_id)
+        if station is None:
+            raise web.HTTPBadRequest(text="That radio station is not available.")
+        try:
+            status = await session.start_radio(station)
+        except RuntimeError as error:
+            raise web.HTTPConflict(text=str(error)) from error
+        return web.json_response(
+            {
+                "status": status,
+                "station": station.public_payload(),
+            }
+        )
+
+    async def stop_radio(self, request: web.Request) -> web.Response:
+        self._validate_origin(request)
+        stopped = await self._session(request).stop_radio()
+        return web.json_response(
+            {"status": "stopped" if stopped else "not_playing"}
+        )
 
 
 def create_music_web_app(

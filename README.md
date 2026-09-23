@@ -76,3 +76,10 @@ Caddy terminates HTTPS and preserves the original `Host` header by default.
 The connection from the VPS to the NAS is encrypted by Tailscale, and no router
 port needs to be forwarded to the NAS. The controller supports its live event
 stream through Caddy without additional configuration.
+
+### Radio stations
+
+The web controller's Radio tab only lists stations configured in
+`src/music/radio.py`. Stream URLs remain server-side and cannot be submitted
+through the web interface or API. Add future stations to `RADIO_STATIONS`, then
+rebuild the container.

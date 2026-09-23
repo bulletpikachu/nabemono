@@ -15,6 +15,7 @@
         <a href="#add" aria-current="page">add music</a>
         <a href="#queue">queue</a>
         <a href="#history">library</a>
+        <a href="#radio">radio</a>
       </nav>
     </aside>
     <main id="main">
@@ -25,7 +26,7 @@
           <p class="eyebrow" id="playback-status">Now playing</p>
           <h2 id="now-title">Nothing playing yet.</h2>
           <p id="now-artist" class="muted"></p>
-          <div class="progress-row"><progress id="progress" aria-label="Track progress" max="1" value="0"></progress><span id="timing">0:00</span></div>
+          <div id="progress-row" class="progress-row"><progress id="progress" aria-label="Track progress" max="1" value="0"></progress><span id="timing">0:00</span></div>
           <div class="controls">
             <button id="pause" type="button" disabled>Pause</button>
             <button id="resume" type="button" disabled hidden>Resume</button>
@@ -44,6 +45,20 @@
           <div class="upload-area"><input id="audio-file" name="file" type="file" required accept=".mp3,.flac,.wav,.ogg,.m4a,.opus,.webm,audio/*" aria-describedby="upload-help"></div>
           <button type="submit">Upload</button>
         </form>
+      </section>
+      <section id="panel-radio" class="panel" aria-labelledby="radio-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <h2 id="radio-heading">Radio</h2>
+            <p class="muted">Available radio stations.</p>
+          </div>
+          <button id="radio-stop" type="button" hidden>Stop radio</button>
+        </div>
+        <div id="radio-stations" class="station-list"></div>
+        <div id="empty-radio" class="empty" hidden>
+          <p>No radio stations are configured.</p>
+        </div>
+        <p id="radio-resume" class="muted"></p>
       </section>
       <section id="panel-queue" class="panel" aria-labelledby="queue-heading" hidden>
         <div class="section-heading"><h2 id="queue-heading">Up next</h2><p id="remaining" class="muted"></p></div>

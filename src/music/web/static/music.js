@@ -7,16 +7,18 @@ let draggedPosition = null;
 let ended = false;
 let connected = false;
 let pending = 0;
+let radioStations = [];
 
 function navigate() {
-  const tab = ["add", "queue", "history"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "add";
-  for (const name of ["add", "queue", "history"]) {
+  const tabs = ["add", "radio", "queue", "history"];
+  const tab = tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : "add";
+  for (const name of tabs) {
     $(`#panel-${name}`).hidden = name !== tab;
     const link = $(`nav a[href="#${name}"]`);
     if (name === tab) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  $("#page-title").textContent = {add: "Add music", queue: "Queue", history: "Session history"}[tab];
+  $("#page-title").textContent = {add: "Add music", radio: "Radio", queue: "Queue", history: "Session history"}[tab];
 }
 window.addEventListener("hashchange", navigate);
 navigate();
@@ -47,11 +49,40 @@ function syncControls() {
   document.querySelectorAll("main button, main input").forEach(element => {
     element.disabled = ended || !connected || pending > 0 || element.dataset.unavailable === "true";
   });
-  $("#pause").disabled ||= !state?.current || state.current.paused;
-  $("#resume").disabled ||= !state?.current || !state.current.paused;
-  $("#skip").disabled ||= !state?.current;
+  $("#pause").disabled ||= !state?.current || state.current.paused || Boolean(state?.radio);
+  $("#resume").disabled ||= !state?.current || !state.current.paused || Boolean(state?.radio);
+  $("#skip").disabled ||= !state?.current || Boolean(state?.radio);
   $("#pause").hidden = Boolean(state?.current?.paused);
   $("#resume").hidden = !state?.current?.paused;
+}
+function renderRadio() {
+  $("#radio-stations").replaceChildren();
+  for (const station of radioStations) {
+    const item = document.createElement("article");
+    item.className = "station-item";
+    const info = document.createElement("div");
+    const name = document.createElement("h3");
+    name.textContent = station.name;
+    const description = document.createElement("p");
+    description.className = "muted";
+    description.textContent = station.description;
+    info.append(name, description);
+    const active = state?.radio?.id === station.id;
+    const button = action(
+      `Play ${station.name}`,
+      active ? "Live" : "Listen →",
+      () => safePost("/api/radio/play", {station_id: station.id}),
+      active,
+    );
+    item.append(info, button);
+    $("#radio-stations").append(item);
+  }
+  $("#empty-radio").hidden = radioStations.length > 0;
+  $("#radio-stop").hidden = !state?.radio;
+  const interrupted = state?.interrupted;
+  $("#radio-resume").textContent = interrupted
+    ? `Stopping radio will resume ${interrupted.title || "the interrupted track"} at ${formatTime(interrupted.elapsed_seconds)}.`
+    : state?.radio ? "Stopping radio will return to the music queue." : "";
 }
 function details(track) {
   const node = document.createElement("div");
@@ -150,9 +181,11 @@ function render(nextState) {
   state = nextState;
   renderedAt = performance.now();
   const current = state.current;
-  $("#now-title").textContent = current?.title || "Nothing playing yet.";
-  $("#now-artist").textContent = current?.artist || "";
-  $("#playback-status").textContent = current?.paused ? "Paused" : current && current.elapsed_seconds == null ? "Loading track" : "Now playing";
+  const radio = state.radio;
+  $("#now-title").textContent = radio?.name || current?.title || "Nothing playing yet.";
+  $("#now-artist").textContent = radio?.description || current?.artist || "";
+  $("#playback-status").textContent = radio ? "Live radio" : current?.paused ? "Paused" : current && current.elapsed_seconds == null ? "Loading track" : "Now playing";
+  $("#progress-row").hidden = Boolean(radio);
   const url = current?.artwork_url || "";
   artwork.alt = current?.title ? `Artwork for ${current.title}` : "";
   if (artwork.dataset.url !== url) {
@@ -163,7 +196,7 @@ function render(nextState) {
     else artwork.removeAttribute("src");
   }
   $("#remaining").textContent = `${formatTime(state.remaining_seconds)}${state.remaining_complete ? "" : "+"} remaining`;
-  if (changed) { renderQueue(); renderHistory(); }
+  if (changed) { renderQueue(); renderHistory(); renderRadio(); }
   syncControls();
   renderProgress();
 }
@@ -190,6 +223,7 @@ async function safePost(path, body) {
   finally { pending--; syncControls(); }
 }
 for (const name of ["pause", "resume", "skip"]) $(`#${name}`).addEventListener("click", () => safePost(`/api/${name}`));
+$("#radio-stop").addEventListener("click", () => safePost("/api/radio/stop"));
 $("#youtube-form").addEventListener("submit", async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -216,5 +250,16 @@ events.addEventListener("ended", () => {
   syncControls();
 });
 events.onerror = () => { connected = false; syncControls(); };
+fetch(`${base}/api/radio`)
+  .then(response => {
+    if (!response.ok) throw new Error("Could not load radio stations.");
+    return response.json();
+  })
+  .then(payload => {
+    radioStations = payload.stations || [];
+    renderRadio();
+    syncControls();
+  })
+  .catch(error => { notice.textContent = error.message; });
 syncControls();
 setInterval(renderProgress, 500);

@@ -1,10 +1,11 @@
+import asyncio
 import shlex
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import discord
 from discord.ext import commands
@@ -24,6 +25,7 @@ from src.music import (
     track_from_youtube_entry,
 )
 from src.music.commands import play_confirmation, register_music_commands
+from src.music.radio import RADIO_STATIONS
 from src.music.youtube import search_youtube_tracks
 
 
@@ -526,6 +528,78 @@ class LocalTrackCleanupTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertFalse(path.exists())
             self.assertIsNone(session.current)
+
+
+class FakeRadioVoiceClient:
+    def __init__(self):
+        self.stopped = 0
+
+    def is_connected(self):
+        return True
+
+    def is_playing(self):
+        return True
+
+    def is_paused(self):
+        return False
+
+    def stop(self):
+        self.stopped += 1
+
+
+class RadioPlaybackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_radio_preserves_and_resumes_interrupted_track_position(self):
+        session = MusicSession(
+            SimpleNamespace(id=1, voice_client=None),
+            lambda: None,
+        )
+        session.voice_client = FakeRadioVoiceClient()
+        track = Track(
+            url="https://youtu.be/current",
+            title="Interrupted",
+            duration=180,
+        )
+        session.current = track
+        session.playback_started_at = time.monotonic() - 42
+        station = RADIO_STATIONS[0]
+
+        with (
+            patch.object(session, "_start_radio", new_callable=AsyncMock),
+            patch.object(session, "_start_track", new_callable=AsyncMock) as start_track,
+        ):
+            self.assertEqual("playing", await session.start_radio(station))
+            await asyncio.sleep(0)
+            snapshot = session.snapshot()
+            self.assertEqual("radio", snapshot["status"])
+            self.assertEqual("kusc", snapshot["radio"]["id"])
+            self.assertNotIn("stream_url", snapshot["radio"])
+            self.assertIsNone(session.current)
+            self.assertIs(track, session.interrupted_track)
+
+            self.assertTrue(await session.stop_radio())
+            await asyncio.sleep(0)
+            await session._finish_track(track, None, generation=0)
+
+        self.assertIs(track, session.current)
+        self.assertIsNone(session.radio_station)
+        self.assertGreaterEqual(
+            start_track.await_args.kwargs["start_at"],
+            42,
+        )
+
+    async def test_tracks_added_during_radio_wait_in_queue(self):
+        session = MusicSession(
+            SimpleNamespace(id=1, voice_client=None),
+            lambda: None,
+        )
+        session.radio_station = RADIO_STATIONS[0]
+        track = Track(url="https://youtu.be/queued", title="Queued")
+
+        result = await session.enqueue_tracks([track], None)
+
+        self.assertFalse(result.started)
+        self.assertIsNone(session.current)
+        self.assertEqual([track], list(session.queue))
 
 
 class CommandRegistrationTests(unittest.TestCase):
