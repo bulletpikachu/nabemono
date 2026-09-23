@@ -27,6 +27,7 @@ from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
 from src.music.commands import register_music_commands
 from src.music.player import music_manager
 from src.music.web import MusicWebServer
+from src.reminders import reminder_scheduler
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -120,13 +121,6 @@ def _store_response_analytics(
     analytics_store.append(record)
 
 
-async def reminder_task(channel, user, seconds, reminder_text = "Test"):
-    await asyncio.sleep(seconds)
-
-    await channel.send(
-        f"<@{user.id}> {reminder_text}"
-    )
-
 @client.event
 async def on_ready():
     try:
@@ -143,6 +137,7 @@ async def on_ready():
     await client.change_presence(status=discord.Status.online, activity=game)
 
     print(f"Logged in as {client.user}")
+    reminder_scheduler.start(client)
     asyncio.create_task(_prepare_wikipedia())
 
 

@@ -1,6 +1,5 @@
 #test
 
-import asyncio
 import io
 import json
 import re
@@ -36,24 +35,31 @@ BRAVE_FRESHNESS = {
 }
 
 
-async def reminder_task(channel, user, seconds, reminder_message):
-    await asyncio.sleep(seconds)
+async def reminder(original_message, reminder_message, **schedule):
+    print("[TOOL] reminder")
+    from src.reminders import create_reminder
 
-    await channel.send(
-        f"<@{user.id}> {reminder_message}"
+    return json.dumps(
+        create_reminder(original_message, reminder_message, **schedule),
+        ensure_ascii=False,
     )
 
-async def reminder(original_message, seconds, reminder_message):
-    print("[TOOL] reminder")
-    asyncio.create_task(
-            reminder_task(
-                original_message.channel,
-                original_message.author,
-                seconds,
-                reminder_message
-            )
-        )
-    return f"Reminder task created for {original_message.author.name} in {seconds} seconds with message: '{reminder_message}'"
+
+async def list_reminders(original_message):
+    print("[TOOL] list_reminders")
+    from src.reminders import list_reminders as list_user_reminders
+
+    return json.dumps(list_user_reminders(original_message), ensure_ascii=False)
+
+
+async def cancel_reminder(original_message, reminder_id):
+    print("[TOOL] cancel_reminder")
+    from src.reminders import cancel_reminder as cancel_user_reminder
+
+    return json.dumps(
+        cancel_user_reminder(original_message, reminder_id),
+        ensure_ascii=False,
+    )
 
 
 async def interim_message(original_message, message):
@@ -619,6 +625,8 @@ async def music_play(original_message, url):
 # Map function names to implementations
 available_functions = {
     "reminder": reminder,
+    "list_reminders": list_reminders,
+    "cancel_reminder": cancel_reminder,
     "interim_message": interim_message,
     "read_channel_history": read_channel_history,
     "send_file": send_file,
