@@ -374,7 +374,7 @@ async def on_message(message):
     # -------- SEND RESPONSE --------
     affection_state = affection_check(get_affection(message.author.name))
     async with message.channel.typing():
-        sentences, analytics_info = await get_response(
+        reply_messages, analytics_info = await get_response(
             message,
             affection_state,
             response_memory,
@@ -388,19 +388,11 @@ async def on_message(message):
                 analytics_info,
                 is_interim=True,
             )
+        # split_reply keeps every message within Discord's length limit.
         response_messages = []
-        for sentence in sentences:
-            if not sentence:
-                continue
-            if len(sentence) <= 1900:
-                sent_message = await message.channel.send(sentence)
-                response_messages.append(sent_message)
-            else:
-                for start in range(0, len(sentence), 1900):
-                    sent_message = await message.channel.send(
-                        sentence[start : start + 1900]
-                    )
-                    response_messages.append(sent_message)
+        for reply_message in reply_messages:
+            sent_message = await message.channel.send(reply_message)
+            response_messages.append(sent_message)
 
         if response_messages:
             for response_message in response_messages:

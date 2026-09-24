@@ -17,6 +17,7 @@ from src.config import (
     RESPONSE_MODEL,
     RESPONSE_PROVIDER,
 )
+from src.message_splitter import split_reply
 from src.tools import execute_tool_call
 from src.prompts import build_prompt, message_to_turn
 
@@ -167,35 +168,6 @@ def _as_enum(enum_cls, value, default=None):
         return enum_cls(value)
     except ValueError:
         return default
-
-
-def _parse_output_text(text):
-    buffer = text.strip()
-    if not buffer:
-        return []
-
-    sentences = re.split(r'(?<=[.!?])\s+|\n+', buffer)
-    output = []
-    remaining = ""
-
-    for sentence in sentences:
-        sentence = sentence.strip()
-        if not sentence:
-            continue
-
-        if sentence.rstrip().endswith(".."):
-            remaining += sentence + " "
-            continue
-
-        full_sentence = (remaining + sentence).strip()
-        remaining = ""
-        if full_sentence:
-            output.append(full_sentence.rstrip("."))
-
-    if remaining.strip():
-        output.append(remaining.strip().rstrip("."))
-
-    return output
 
 
 def _sanitize_step(step):
@@ -943,7 +915,7 @@ async def get_response(message, affection="neutral", memory=None, long_term_memo
                     interim_messages.append(payload)
 
     # ------- PARSING -------
-    output = _parse_output_text(output_text)
+    output = split_reply(output_text)
 
     # ------- ADD TO MEMORY -------
     # Store a complete turn replacement: user_input + model/tool steps so
