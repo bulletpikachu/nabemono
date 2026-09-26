@@ -39,6 +39,7 @@ async def reminder(original_message, reminder_message, **schedule):
     print("[TOOL] reminder")
     from src.reminders import create_reminder
 
+    schedule.pop("dm", None)
     return json.dumps(
         create_reminder(original_message, reminder_message, **schedule),
         ensure_ascii=False,

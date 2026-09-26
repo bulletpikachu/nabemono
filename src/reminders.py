@@ -202,7 +202,7 @@ class Reminder:
                 _load_zone(self.timezone)
             ).isoformat(),
             "repeat": self.describe_repeat(),
-            "delivery": "dm" if self.deliver_dm else "channel",
+            "delivery": "dm",
         }
 
 
@@ -447,11 +447,10 @@ class ReminderScheduler:
             await self._send(reminder)
         except Exception as error:
             logger.warning("Reminder %s could not be sent: %s", reminder.id, error)
-            if reminder.deliver_dm:
-                self.store.mark_failed(reminder.id)
-                if reminder.from_guild:
-                    await self._notify_dm_failure(reminder)
-                return
+            self.store.mark_failed(reminder.id)
+            if reminder.from_guild:
+                await self._notify_dm_failure(reminder)
+            return
 
         if reminder.is_recurring:
             self.store.reschedule(reminder.id, reminder.next_after(now or _utcnow()))
@@ -459,17 +458,10 @@ class ReminderScheduler:
             self.store.complete(reminder.id)
 
     async def _send(self, reminder: Reminder) -> None:
-        if reminder.deliver_dm:
-            user = await self._resolve_user(reminder.user_id)
-            await user.send(
-                reminder.message,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            return
-        channel = await self._resolve_channel(reminder.channel_id)
-        await channel.send(
-            f"<@{reminder.user_id}> {reminder.message}",
-            allowed_mentions=_requester_only(reminder.user_id),
+        user = await self._resolve_user(reminder.user_id)
+        await user.send(
+            reminder.message,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
     async def _notify_dm_failure(self, reminder: Reminder) -> None:
@@ -518,7 +510,6 @@ def create_reminder(
     repeat_time: str | None = None,
     repeat_weekdays=None,
     timezone: str | None = None,
-    dm: bool | None = None,
     store: ReminderStore | None = None,
     scheduler: ReminderScheduler | None = None,
     now: datetime | None = None,
@@ -542,7 +533,7 @@ def create_reminder(
         user_id=original_message.author.id,
         channel_id=original_message.channel.id,
         from_guild=from_guild,
-        deliver_dm=bool(dm) if dm is not None else not from_guild,
+        deliver_dm=True,
         message=text[:MAX_MESSAGE_CHARS],
         schedule=schedule,
     )

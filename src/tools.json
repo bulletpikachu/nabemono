@@ -2,7 +2,7 @@
 {
     "type": "function",
     "name": "reminder",
-    "description": "Schedule a reminder for the user. Give either seconds (a delay from now) or at (a clock time), optionally with one recurrence: repeat_seconds for a fixed interval, or repeat_time for a daily/weekly clock time. With only repeat_time, the first reminder fires at the next matching time. If the user names a clock time that has already passed today, use tomorrow. Leave dm unset unless the user says where to send it; the reminder then goes to the channel where they asked, which is their DM if they asked in a DM.",
+    "description": "Schedule a reminder for the user. The reminder is always sent as a direct message. Give either seconds (a delay from now) or at (a clock time), optionally with one recurrence: repeat_seconds for a fixed interval, or repeat_time for a daily/weekly clock time. With only repeat_time, the first reminder fires at the next matching time. If the user names a clock time that has already passed today, use tomorrow.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -38,10 +38,6 @@
             "timezone": {
                 "type": "string",
                 "description": "IANA timezone for at and repeat_time, e.g. America/New_York. Defaults to America/Los_Angeles."
-            },
-            "dm": {
-                "type": "boolean",
-                "description": "true to send the reminder as a direct message, false to send it in the channel where the user asked. Omit unless the user says where."
             }
         },
         "required": ["reminder_message"]

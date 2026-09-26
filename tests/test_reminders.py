@@ -153,20 +153,14 @@ class RecurrenceTests(StoreTestCase):
 
 
 class DeliveryTargetTests(StoreTestCase):
-    def test_server_request_defaults_to_channel(self):
+    def test_server_request_is_a_dm(self):
         payload = self.create(seconds=5)
-        self.assertEqual("channel", payload["delivery"])
+        self.assertEqual("dm", payload["delivery"])
+        self.assertTrue(self.store.get(payload["id"]).deliver_dm)
 
-    def test_dm_request_defaults_to_dm(self):
+    def test_dm_request_is_a_dm(self):
         payload = self.create(make_message(guild=False), seconds=5)
         self.assertEqual("dm", payload["delivery"])
-
-    def test_explicit_dm_flag_overrides_origin(self):
-        self.assertEqual("dm", self.create(seconds=5, dm=True)["delivery"])
-        self.assertEqual(
-            "channel",
-            self.create(make_message(guild=False), seconds=5, dm=False)["delivery"],
-        )
 
 
 class StoreTests(StoreTestCase):
@@ -207,13 +201,13 @@ class StoreTests(StoreTestCase):
         self.assertEqual("cancelled", result["status"])
         self.assertEqual([], list_reminders(make_message(), store=self.store)["reminders"])
 
-    def test_list_includes_dm_reminders(self):
-        self.create(seconds=5, dm=True)
-        self.create(seconds=10)
+    def test_list_reports_every_reminder_as_a_dm(self):
+        self.create(seconds=5)
+        self.create(make_message(guild=False), seconds=10)
 
         reminders = list_reminders(make_message(), store=self.store)["reminders"]
 
-        self.assertEqual(["dm", "channel"], [r["delivery"] for r in reminders])
+        self.assertEqual(["dm", "dm"], [r["delivery"] for r in reminders])
 
     def test_create_wakes_the_scheduler(self):
         self.scheduler.wake = Mock()
@@ -234,25 +228,30 @@ class SchedulerTests(StoreTestCase, unittest.IsolatedAsyncioTestCase):
         )
         self.scheduler.client = self.client
 
-    async def test_one_shot_channel_reminder_pings_only_requester(self):
+    async def test_one_shot_reminder_is_sent_as_a_dm(self):
         payload = self.create(seconds=0)
 
         await self.scheduler.run_due(NOW)
 
-        content = self.channel.send.await_args.args[0]
-        mentions = self.channel.send.await_args.kwargs["allowed_mentions"]
-        self.assertEqual("<@1> drink water", content)
-        self.assertFalse(mentions.everyone)
-        self.assertFalse(mentions.roles)
-        self.assertEqual([1], [user.id for user in mentions.users])
+        self.client.fetch_user.assert_awaited_once_with(1)
+        self.user.send.assert_awaited_once()
+        self.assertEqual("drink water", self.user.send.await_args.args[0])
+        self.channel.send.assert_not_awaited()
         self.assertEqual("done", self.store.get(payload["id"]).status)
 
-    async def test_dm_reminder_fetches_uncached_user(self):
-        self.create(seconds=0, dm=True)
+    async def test_stored_channel_reminder_is_still_sent_as_a_dm(self):
+        schedule = build_schedule(now=NOW, seconds=0)
+        self.store.create(
+            user_id=1,
+            channel_id=10,
+            from_guild=True,
+            deliver_dm=False,
+            message="drink water",
+            schedule=schedule,
+        )
 
         await self.scheduler.run_due(NOW)
 
-        self.client.fetch_user.assert_awaited_once_with(1)
         self.user.send.assert_awaited_once()
         self.channel.send.assert_not_awaited()
 
@@ -267,22 +266,12 @@ class SchedulerTests(StoreTestCase, unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_dm_is_marked_failed_and_notifies_server_channel(self):
         self.user.send.side_effect = RuntimeError("DMs closed")
-        payload = self.create(seconds=0, dm=True, repeat_seconds=600)
+        payload = self.create(seconds=0, repeat_seconds=600)
 
         await self.scheduler.run_due(NOW)
 
         self.assertEqual("failed", self.store.get(payload["id"]).status)
         self.assertIn("couldn't DM you", self.channel.send.await_args.args[0])
-
-    async def test_failed_channel_send_still_advances_recurring(self):
-        self.channel.send.side_effect = RuntimeError("missing access")
-        payload = self.create(seconds=0, repeat_seconds=600)
-
-        await self.scheduler.run_due(NOW)
-
-        reminder = self.store.get(payload["id"])
-        self.assertEqual("active", reminder.status)
-        self.assertEqual(NOW + timedelta(minutes=10), reminder.next_fire_at)
 
     async def test_start_is_idempotent(self):
         self.scheduler.start(self.client)
