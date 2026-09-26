@@ -2,7 +2,7 @@
 {
     "type": "function",
     "name": "reminder",
-    "description": "Schedule a reminder for the user. The reminder is always sent as a direct message. Give either seconds (a delay from now) or at (a clock time), optionally with one recurrence: repeat_seconds for a fixed interval, or repeat_time for a daily/weekly clock time. With only repeat_time, the first reminder fires at the next matching time. If the user names a clock time that has already passed today, use tomorrow.",
+    "description": "Schedule a reminder for the user. Give either seconds (a delay from now) or at (a clock time), optionally with one recurrence: repeat_seconds for a fixed interval, or repeat_time for a daily/weekly clock time. With only repeat_time, the first reminder fires at the next matching time. If the user names a clock time that has already passed today, use tomorrow.",
     "parameters": {
         "type": "object",
         "properties": {
