@@ -599,6 +599,16 @@ async def visit_page(original_message, url):
     )
 
 
+async def maps_search(original_message, query, latitude=None, longitude=None):
+    print("[TOOL] maps_search")
+    from src.maps import search_maps
+
+    return json.dumps(
+        await search_maps(query, latitude, longitude),
+        ensure_ascii=False,
+    )
+
+
 async def wikipedia_search(original_message, query):
     print("[TOOL] wikipedia_search")
     from src.wikipedia import search_pages
@@ -644,6 +654,7 @@ available_functions = {
     "read_channel_history": read_channel_history,
     "send_file": send_file,
     "web_search": web_search,
+    "maps_search": maps_search,
     "visit_page": visit_page,
     "wikipedia_search": wikipedia_search,
     "wikipedia_page": wikipedia_page,

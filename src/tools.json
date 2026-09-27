@@ -86,7 +86,7 @@
 {
     "type": "function",
     "name": "interim_message",
-    "description": "Send a short Discord message to the user before continuing with other tools. Use this to acknowledge a lookup or longer task, such as 'let me search that up..'. Call this before other tools in the same turn. Do not use this for the final answer.",
+    "description": "Send a short Discord message to the user before continuing with other tools. Use this to acknowledge a lookup or longer task, such as 'searching that up..'. Call this before other tools in the same turn. Do not use this for the final answer.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -101,7 +101,7 @@
 {
     "type": "function",
     "name": "read_channel_history",
-    "description": "Read or search recent messages in the current Discord channel only. Use this to summarize the channel or find messages matching a query. Cannot read other channels.",
+    "description": "Read or search recent messages in the current Discord channel. Use this to read further back in context or find messages matching a query. Cannot read other channels.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -156,6 +156,29 @@
             }
         },
         "required": ["filename", "content", "format"]
+    }
+},
+{
+    "type": "function",
+    "name": "maps_search",
+    "description": "Look up places with Google Maps: restaurants, shops, hours, reviews, and what is nearby. Omit latitude and longitude to search from the UC Irvine campus. Pass both only when the user names a different place. Include each returned source name and Google Maps url in the reply.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "The place question to answer, such as 'coffee shops within a 10-minute walk' or 'is Cha for Tea open'"
+            },
+            "latitude": {
+                "type": "number",
+                "description": "Latitude for 'near here' queries. Omit to use the UC Irvine campus."
+            },
+            "longitude": {
+                "type": "number",
+                "description": "Longitude for 'near here' queries. Omit to use the UC Irvine campus."
+            }
+        },
+        "required": ["query"]
     }
 },
 {
