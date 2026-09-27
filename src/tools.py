@@ -63,6 +63,17 @@ async def cancel_reminder(original_message, reminder_id):
     )
 
 
+async def canvas_upcoming(original_message, days=None):
+    print("[TOOL] canvas_upcoming")
+    from src.canvas.service import canvas_service, upcoming_payload
+
+    result = await canvas_service.upcoming(
+        original_message.author.id,
+        days=days,
+    )
+    return json.dumps(upcoming_payload(result), ensure_ascii=False)
+
+
 async def interim_message(original_message, message):
     print("[TOOL] interim_message")
     text = (message or "").strip()
@@ -628,6 +639,7 @@ available_functions = {
     "reminder": reminder,
     "list_reminders": list_reminders,
     "cancel_reminder": cancel_reminder,
+    "canvas_upcoming": canvas_upcoming,
     "interim_message": interim_message,
     "read_channel_history": read_channel_history,
     "send_file": send_file,

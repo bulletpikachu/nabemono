@@ -10,3 +10,5 @@ libzim
 yt-dlp
 python-docx
 tzdata
+icalendar
+cryptography

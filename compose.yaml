@@ -7,6 +7,7 @@ services:
       - .env
     environment:
       AFFECTION_PATH: /app/data/affection.csv
+      CANVAS_DB_PATH: /app/data/canvas.sqlite3
       IMAGE_CACHE_DIR: /app/data/images
       MEMORY_DB_PATH: /app/data/memory.sqlite3
       MUSIC_TELEMETRY_PATH: /app/data/music_telemetry.sqlite3

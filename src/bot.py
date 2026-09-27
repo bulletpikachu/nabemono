@@ -28,6 +28,8 @@ from src.music.commands import register_music_commands
 from src.music.player import music_manager
 from src.music.web import MusicWebServer
 from src.reminders import reminder_scheduler
+from src.canvas.commands import register_canvas_commands
+from src.canvas.scheduler import canvas_scheduler
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -52,6 +54,7 @@ class NabemonoBot(commands.Bot):
         await self.music_web.start()
 
     async def close(self) -> None:
+        await canvas_scheduler.close()
         await music_manager.close_all()
         await self.music_web.close()
         await super().close()
@@ -59,6 +62,7 @@ class NabemonoBot(commands.Bot):
 
 client = NabemonoBot()
 register_music_commands(client)
+register_canvas_commands(client)
 
 response_memory = MemoryManager(max_messages=10)
 analytics_store = ResponseAnalyticsStore()
@@ -138,6 +142,7 @@ async def on_ready():
 
     print(f"Logged in as {client.user}")
     reminder_scheduler.start(client)
+    canvas_scheduler.start(client)
     asyncio.create_task(_prepare_wikipedia())
 
 

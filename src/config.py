@@ -52,6 +52,19 @@ RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analyti
 MUSIC_TELEMETRY_PATH = os.getenv("MUSIC_TELEMETRY_PATH", "music_telemetry.sqlite3")
 REMINDERS_DB_PATH = os.getenv("REMINDERS_DB_PATH", "reminders.sqlite3")
 REMINDERS_MAX_PER_USER = int(os.getenv("REMINDERS_MAX_PER_USER", "25"))
+CANVAS_DB_PATH = os.getenv("CANVAS_DB_PATH", "canvas.sqlite3")
+CANVAS_ENCRYPTION_KEY = os.getenv("CANVAS_ENCRYPTION_KEY", "").strip()
+CANVAS_SUMMARY_TIME = os.getenv("CANVAS_SUMMARY_TIME", "07:00").strip()
+CANVAS_DEFAULT_TIMEZONE = os.getenv(
+    "CANVAS_DEFAULT_TIMEZONE", "America/Los_Angeles"
+).strip()
+CANVAS_DEFAULT_LOOKAHEAD_DAYS = int(
+    os.getenv("CANVAS_DEFAULT_LOOKAHEAD_DAYS", "1")
+)
+CANVAS_MAX_LOOKAHEAD_DAYS = int(os.getenv("CANVAS_MAX_LOOKAHEAD_DAYS", "30"))
+CANVAS_CACHE_SECONDS = int(os.getenv("CANVAS_CACHE_SECONDS", "300"))
+CANVAS_FETCH_TIMEOUT = float(os.getenv("CANVAS_FETCH_TIMEOUT", "20"))
+CANVAS_FETCH_MAX_BYTES = int(os.getenv("CANVAS_FETCH_MAX_BYTES", "2000000"))
 MUSIC_WEB_HOST = os.getenv("MUSIC_WEB_HOST", "0.0.0.0")
 MUSIC_WEB_PORT = int(os.getenv("MUSIC_WEB_PORT", "8080"))
 MUSIC_WEB_BASE_URL = os.getenv("MUSIC_WEB_BASE_URL", "").rstrip("/")

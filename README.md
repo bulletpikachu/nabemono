@@ -24,9 +24,10 @@ docker compose up -d --build
 ```
 
 Stop the bot with `docker compose down`. The `nabemono-data` volume retains
-long-term memory, affection state, analytics, music telemetry, cached Discord
-images, uploaded music while it is queued, and the local Wikipedia ZIM. Uploaded
-music is deleted after playback, removal, or the end of its voice session.
+long-term memory, affection state, analytics, music telemetry, encrypted Canvas
+connections and cached assignments, cached Discord images, uploaded music while
+it is queued, and the local Wikipedia ZIM. Uploaded music is deleted after
+playback, removal, or the end of its voice session.
 The first start downloads
 `wikipedia_en_all_mini` (about 12 GB) from Kiwix if it is not already present.
 Set `WIKIPEDIA_ZIM_PREFIX` to choose a different dump, such as
@@ -38,6 +39,35 @@ To also delete all persisted bot data and model downloads, run:
 ```sh
 docker compose down -v
 ```
+
+## Canvas assignment summaries
+
+Canvas Calendar Feed URLs are private bearer links. Before using the integration,
+set `CANVAS_ENCRYPTION_KEY` in `.env`:
+
+```sh
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Keep that key stable across restarts. Changing or losing it makes saved feed URLs
+unreadable; users will need to reconnect.
+
+In Canvas, open Calendar, choose **Calendar Feed**, and copy the generated feed
+URL. In Discord:
+
+1. Run `/canvas connect` and paste the feed URL into the private modal. New
+   connections use the configured default timezone and one-day summary window.
+2. Use `/canvas upcoming` for an on-demand refresh and private summary.
+3. Use `/canvas configure` to change timezone or look-ahead days.
+4. Use `/canvas status` or `/canvas disconnect` to inspect or remove the
+   connection.
+
+Nabemono refreshes the feed immediately before each daily DM at 7:00 AM in the
+user's configured timezone. On-demand requests refresh unless the feed was
+fetched within the last five minutes. If Canvas is temporarily unavailable, the
+daily DM uses the last successful cache and marks it as stale. Feed URLs are
+encrypted in SQLite, omitted from responses and logs, and deleted with cached
+events on disconnect.
 
 ## Music web controller on Synology
 

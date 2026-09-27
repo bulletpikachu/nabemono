@@ -69,6 +69,22 @@
 },
 {
     "type": "function",
+    "name": "canvas_upcoming",
+    "description": "List the requesting user's upcoming Canvas assignments and calendar events. Use this when they ask what is due today, this week, or over the next several days. The user must connect their private feed with /canvas connect first.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 30,
+                "description": "Optional number of calendar days to include. Omit to use the user's configured summary window."
+            }
+        }
+    }
+},
+{
+    "type": "function",
     "name": "interim_message",
     "description": "Send a short Discord message to the user before continuing with other tools. Use this to acknowledge a lookup or longer task, such as 'let me search that up..'. Call this before other tools in the same turn. Do not use this for the final answer.",
     "parameters": {
