@@ -290,5 +290,20 @@
         },
         "required": ["url"]
     }
+},
+{
+    "type": "function",
+    "name": "persona_search",
+    "description": "Search authoritative facts about your own biography, preferences, history, and identity. Always use this before answering a personal question about yourself. Pass a short subject such as 'favorite color'. If no fact is found, say you do not know; never invent personal information.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "A short description of the personal fact to find, such as 'favorite color' or 'hometown'"
+            }
+        },
+        "required": ["query"]
+    }
 }
 ]

@@ -13,6 +13,7 @@ from src.config import (
     MUSIC_WEB_BASE_URL,
     MUSIC_WEB_HOST,
     MUSIC_WEB_PORT,
+    PERSONA_DASHBOARD_PASSWORD,
     TOKEN,
 )
 from src.short_term_memory import MemoryManager
@@ -27,6 +28,7 @@ from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
 from src.music.commands import register_music_commands
 from src.music.player import music_manager
 from src.music.web import MusicWebServer
+from src.persona.service import persona_store
 from src.reminders import reminder_scheduler
 from src.canvas.commands import register_canvas_commands
 from src.canvas.scheduler import canvas_scheduler
@@ -47,6 +49,8 @@ class NabemonoBot(commands.Bot):
             MUSIC_WEB_PORT,
             MUSIC_UPLOAD_DIR,
             MUSIC_WEB_BASE_URL,
+            persona_store,
+            PERSONA_DASHBOARD_PASSWORD,
         )
 
     async def setup_hook(self) -> None:

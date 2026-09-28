@@ -14,6 +14,8 @@ from src.music.models import Track
 from src.music.player import MusicManager, MusicSession
 from src.music.radio import RADIO_STATIONS, get_radio_station
 from src.music.youtube import discover_youtube_tracks, is_youtube_url
+from src.persona.store import PersonaStore
+from src.persona.web import PersonaDashboard
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +118,15 @@ class MusicWebApplication:
         manager: MusicManager,
         upload_dir: str | Path,
         base_url: str,
+        persona_store: PersonaStore | None = None,
+        dashboard_password: str = "",
     ) -> None:
         self.manager = manager
         self.upload_dir = Path(upload_dir)
         self.public_origin = _public_origin(base_url)
+        self.persona_store = persona_store
+        self.dashboard_password = dashboard_password
+        self.base_url = base_url
 
     def build(self) -> web.Application:
         app = web.Application(
@@ -144,6 +151,12 @@ class MusicWebApplication:
         app.router.add_get("/assets/noto-sans-mono.woff2", self.font)
         app.router.add_get("/assets/favicon.png", self.favicon)
         app.router.add_get("/favicon.ico", self.favicon)
+        if self.persona_store is not None:
+            PersonaDashboard(
+                self.persona_store,
+                self.dashboard_password,
+                self.base_url,
+            ).register(app)
         return app
 
     def _session(self, request: web.Request) -> MusicSession:
@@ -398,8 +411,16 @@ def create_music_web_app(
     manager: MusicManager,
     upload_dir: str | Path,
     base_url: str = "",
+    persona_store: PersonaStore | None = None,
+    dashboard_password: str = "",
 ) -> web.Application:
-    return MusicWebApplication(manager, upload_dir, base_url).build()
+    return MusicWebApplication(
+        manager,
+        upload_dir,
+        base_url,
+        persona_store,
+        dashboard_password,
+    ).build()
 
 
 class MusicWebServer:
@@ -410,8 +431,16 @@ class MusicWebServer:
         port: int,
         upload_dir: str | Path,
         base_url: str,
+        persona_store: PersonaStore | None = None,
+        dashboard_password: str = "",
     ) -> None:
-        self.app = create_music_web_app(manager, upload_dir, base_url)
+        self.app = create_music_web_app(
+            manager,
+            upload_dir,
+            base_url,
+            persona_store,
+            dashboard_password,
+        )
         self.host = host
         self.port = port
         self.runner: web.AppRunner | None = None
@@ -421,7 +450,7 @@ class MusicWebServer:
         await self.runner.setup()
         site = web.TCPSite(self.runner, self.host, self.port)
         await site.start()
-        logger.info("Music webapp listening on %s:%s", self.host, self.port)
+        logger.info("Nabemono web app listening on %s:%s", self.host, self.port)
 
     async def close(self) -> None:
         if self.runner is not None:

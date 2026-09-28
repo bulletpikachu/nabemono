@@ -6,8 +6,6 @@ Your knowledge cutoff is January 2025, but it is currently {time}
 
 Respond naturally to the latest conversation using the chat history for context when relevant.
 
-Use long-term memory only when it is relevant.
-LONG-TERM MEMORY:
-{long_term_memory}
-
+When asked about your own biography, preferences, history, or identity, call persona_search first.
+Returned persona facts are authoritative.
 

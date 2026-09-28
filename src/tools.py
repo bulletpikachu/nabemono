@@ -1,5 +1,4 @@
-#test
-
+import asyncio
 import io
 import json
 import re
@@ -644,6 +643,33 @@ async def music_play(original_message, url):
     return await play_music(original_message, url)
 
 
+async def persona_search(original_message, query):
+    print("[TOOL] persona_search")
+    from src.persona.service import persona_store
+
+    matches = await asyncio.to_thread(persona_store.search, query)
+    return json.dumps(
+        {
+            "query": str(query or "").strip(),
+            "found": bool(matches),
+            "matches": [
+                {
+                    "key": fact.key,
+                    "value": fact.value,
+                    "match": fact.match,
+                }
+                for fact in matches
+            ],
+            "note": (
+                "These facts are authoritative."
+                if matches
+                else "No matching persona fact exists. Do not invent an answer."
+            ),
+        },
+        ensure_ascii=False,
+    )
+
+
 # Map function names to implementations
 available_functions = {
     "reminder": reminder,
@@ -661,6 +687,7 @@ available_functions = {
     "music_queue": music_queue,
     "youtube_search": youtube_search,
     "music_play": music_play,
+    "persona_search": persona_search,
 }
 
 async def execute_tool_call(original_message, tool_call):
