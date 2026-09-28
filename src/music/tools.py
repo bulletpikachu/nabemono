@@ -8,7 +8,7 @@ import discord
 from src.music.context import guild_from_message, voice_channel_from_user
 from src.music.models import Track
 from src.music.player import MusicManager, music_manager
-from src.music.service import enqueue_youtube
+from src.music.service import enqueue_youtube, session_web_url
 from src.music.telemetry import music_telemetry
 from src.music.youtube import search_youtube_tracks
 
@@ -72,6 +72,8 @@ async def music_play(
 ) -> str:
     guild = guild_from_message(original_message)
     voice_channel = voice_channel_from_user(original_message.author)
+    existing = manager.get(guild.id)
+    existing_token = getattr(existing, "token", None)
     selection, result = await enqueue_youtube(
         manager,
         guild,
@@ -81,6 +83,15 @@ async def music_play(
         requester=original_message.author,
     )
     session = manager.get(guild.id)
+    controller_url = (
+        session_web_url(session)
+        if existing_token is None and session is not None
+        else None
+    )
+    if controller_url is not None:
+        await original_message.channel.send(
+            f"Control this session [here]({controller_url})."
+        )
 
     return json.dumps(
         {

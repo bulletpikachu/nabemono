@@ -168,7 +168,7 @@ class MusicWebTests(unittest.IsolatedAsyncioTestCase):
         payload = await response.json()
 
         self.assertEqual(200, response.status)
-        self.assertEqual("kusc", payload["stations"][0]["id"])
+        self.assertEqual("KDFC", payload["stations"][0]["id"])
         self.assertNotIn("stream_url", payload["stations"][0])
         self.assertNotIn("streamtheworld", await response.text())
 
@@ -181,15 +181,15 @@ class MusicWebTests(unittest.IsolatedAsyncioTestCase):
         ) as start_radio:
             response = await self.client.post(
                 "/s/active-token/api/radio/play",
-                json={"station_id": "kusc"},
+                json={"station_id": "KDFC"},
                 headers=self.origin,
             )
 
         payload = await response.json()
         self.assertEqual(200, response.status)
-        self.assertEqual("kusc", payload["station"]["id"])
+        self.assertEqual("KDFC", payload["station"]["id"])
         self.assertNotIn("stream_url", payload["station"])
-        self.assertEqual("kusc", start_radio.await_args.args[0].id)
+        self.assertEqual("KDFC", start_radio.await_args.args[0].id)
 
         response = await self.client.post(
             "/s/active-token/api/radio/play",

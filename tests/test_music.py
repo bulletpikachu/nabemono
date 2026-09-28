@@ -571,7 +571,7 @@ class RadioPlaybackTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             snapshot = session.snapshot()
             self.assertEqual("radio", snapshot["status"])
-            self.assertEqual("kusc", snapshot["radio"]["id"])
+            self.assertEqual("KDFC", snapshot["radio"]["id"])
             self.assertNotIn("stream_url", snapshot["radio"])
             self.assertIsNone(session.current)
             self.assertIs(track, session.interrupted_track)

@@ -47,7 +47,7 @@ class MusicQueueToolTests(unittest.IsolatedAsyncioTestCase):
 class MusicPlayToolTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.guild = SimpleNamespace(id=42)
-        self.channel = SimpleNamespace(id=100)
+        self.channel = SimpleNamespace(id=100, send=AsyncMock())
         self.voice_channel = SimpleNamespace(id=200, guild=self.guild)
         self.message = SimpleNamespace(
             guild=self.guild,
@@ -65,6 +65,7 @@ class MusicPlayToolTests(unittest.IsolatedAsyncioTestCase):
             ),
             current=Track(url="https://youtu.be/dQw4w9WgXcQ"),
             queue=[],
+            token="controller-token",
             snapshot=Mock(
                 return_value={
                     "status": "playing",
@@ -114,6 +115,66 @@ class MusicPlayToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("queued", payload["status"])
         self.assertEqual(1, payload["tracks_added"])
         self.assertEqual(2, payload["queue_position"])
+
+    async def test_sends_controller_link_when_play_creates_session(self):
+        selection = YoutubeSelection(
+            tracks=[Track(url="https://youtu.be/dQw4w9WgXcQ", title="A Song")]
+        )
+        self.manager.get.side_effect = [None, self.session]
+        with (
+            patch(
+                "src.music.tools.voice_channel_from_user",
+                return_value=self.voice_channel,
+            ),
+            patch(
+                "src.music.service.discover_youtube_tracks",
+                return_value=selection,
+            ),
+            patch(
+                "src.music.service.MUSIC_WEB_BASE_URL",
+                "https://music.example.com",
+            ),
+        ):
+            result = await music_play(
+                self.message,
+                "https://youtu.be/dQw4w9WgXcQ",
+                manager=self.manager,
+            )
+
+        self.channel.send.assert_awaited_once_with(
+            "Control this session "
+            "[here](https://music.example.com/s/controller-token)."
+        )
+        payload = json.loads(result)
+        self.assertNotIn("controller_url", payload)
+
+    async def test_does_not_resend_controller_link_for_existing_session(self):
+        selection = YoutubeSelection(
+            tracks=[Track(url="https://youtu.be/dQw4w9WgXcQ", title="A Song")]
+        )
+        with (
+            patch(
+                "src.music.tools.voice_channel_from_user",
+                return_value=self.voice_channel,
+            ),
+            patch(
+                "src.music.service.discover_youtube_tracks",
+                return_value=selection,
+            ),
+            patch(
+                "src.music.service.MUSIC_WEB_BASE_URL",
+                "https://music.example.com",
+            ),
+        ):
+            result = await music_play(
+                self.message,
+                "https://youtu.be/dQw4w9WgXcQ",
+                manager=self.manager,
+            )
+
+        self.channel.send.assert_not_awaited()
+        payload = json.loads(result)
+        self.assertNotIn("controller_url", payload)
 
     async def test_rejects_non_youtube_url(self):
         with patch(

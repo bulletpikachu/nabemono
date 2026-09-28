@@ -6,21 +6,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from src.config import MUSIC_WEB_BASE_URL
 from src.music.context import voice_channel_from_user
 from src.music.models import EnqueueResult, YoutubeSelection
 from src.music.player import MusicManager, music_manager
-from src.music.service import enqueue_youtube
+from src.music.service import enqueue_youtube, session_web_url
 from src.music.youtube import MAX_PLAYLIST_TRACKS, is_youtube_url
 
 logger = logging.getLogger(__name__)
-
-
-def session_web_url(session: object) -> str | None:
-    token = getattr(session, "token", None)
-    if not MUSIC_WEB_BASE_URL or not token:
-        return None
-    return f"{MUSIC_WEB_BASE_URL}/s/{token}"
 
 
 def play_confirmation(
