@@ -24,6 +24,8 @@ from src.music.youtube import build_ffmpeg_before_options, resolve_youtube_audio
 
 logger = logging.getLogger(__name__)
 
+MUSIC_IDLE_TIMEOUT_SECONDS = 30 * 60
+
 
 def _track_payload(track: Track) -> dict[str, Any]:
     return {
@@ -51,6 +53,7 @@ class MusicSession:
         guild: discord.Guild,
         on_close: Callable[[], None],
         on_token: Callable[[MusicSession], None] | None = None,
+        idle_timeout_seconds: float = MUSIC_IDLE_TIMEOUT_SECONDS,
     ) -> None:
         self.guild = guild
         self.on_close = on_close
@@ -75,6 +78,8 @@ class MusicSession:
         self.playback_started_at: float | None = None
         self.pause_started_at: float | None = None
         self.paused_duration = 0.0
+        self.idle_timeout_seconds = idle_timeout_seconds
+        self.idle_disconnect_task: asyncio.Task[None] | None = None
 
     def _reset_playback_clock(self) -> None:
         self.playback_started_at = None
@@ -91,6 +96,55 @@ class MusicSession:
             paused += now - self.pause_started_at
         return max(0.0, now - self.playback_started_at - paused)
 
+    def _is_idle(self) -> bool:
+        return (
+            self.current is None
+            and self.radio_station is None
+            and self.interrupted_track is None
+            and not self.queue
+        )
+
+    def _cancel_idle_disconnect(self) -> None:
+        task = self.idle_disconnect_task
+        self.idle_disconnect_task = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+
+    def _schedule_idle_disconnect(self) -> None:
+        self._cancel_idle_disconnect()
+        voice_client = self.voice_client
+        if (
+            self.closed
+            or not self._is_idle()
+            or voice_client is None
+            or not voice_client.is_connected()
+        ):
+            return
+        self.idle_disconnect_task = asyncio.create_task(
+            self._disconnect_after_idle_timeout()
+        )
+
+    async def _disconnect_after_idle_timeout(self) -> None:
+        task = asyncio.current_task()
+        try:
+            await asyncio.sleep(self.idle_timeout_seconds)
+            async with self.mutation_lock:
+                if (
+                    self.closed
+                    or self.idle_disconnect_task is not task
+                    or not self._is_idle()
+                ):
+                    return
+                self.idle_disconnect_task = None
+                self._close_locked()
+
+            await self._send_notice(
+                "Left the voice channel after 30 minutes of inactivity."
+            )
+            await self._disconnect_voice_client()
+        except asyncio.CancelledError:
+            return
+
     async def connect(
         self,
         channel: discord.VoiceChannel | discord.StageChannel,
@@ -106,6 +160,7 @@ class MusicSession:
                 if existing.channel.id == channel.id:
                     self.voice_client = existing
                     self._ensure_token()
+                    self._schedule_idle_disconnect()
                     return "already_here"
                 if not move:
                     raise RuntimeError(
@@ -119,6 +174,7 @@ class MusicSession:
                     ) from error
                 self.voice_client = existing
                 self._ensure_token()
+                self._schedule_idle_disconnect()
                 return "moved"
 
             try:
@@ -132,6 +188,7 @@ class MusicSession:
                     "Could not connect to that voice channel."
                 ) from error
             self._ensure_token()
+            self._schedule_idle_disconnect()
             return "joined"
 
     def _ensure_token(self) -> str:
@@ -166,6 +223,7 @@ class MusicSession:
         if not tracks:
             raise RuntimeError("No tracks to enqueue.")
 
+        self._cancel_idle_disconnect()
         self.text_channel = text_channel
         track_list = list(tracks)
         user_id = getattr(requester, "id", None)
@@ -315,6 +373,7 @@ class MusicSession:
             if self.radio_station == station:
                 return "already_playing"
 
+            self._cancel_idle_disconnect()
             if self.radio_station is None:
                 self.interrupted_track = self.current
                 self.interrupted_elapsed = self.elapsed_seconds() or 0.0
@@ -414,6 +473,7 @@ class MusicSession:
             start_at = 0.0
             start_paused = False
         if track is not None:
+            self._cancel_idle_disconnect()
             self.current = track
             asyncio.create_task(
                 self._start_track(
@@ -422,6 +482,8 @@ class MusicSession:
                     start_paused=start_paused,
                 )
             )
+        else:
+            self._schedule_idle_disconnect()
         self._notify()
 
     async def stop_radio(self) -> bool:
@@ -485,6 +547,7 @@ class MusicSession:
             next_track = self.queue.popleft()
             self.current = next_track
             asyncio.create_task(self._start_track(next_track))
+        self._schedule_idle_disconnect()
         self._notify()
 
     async def skip(self) -> bool:
@@ -574,6 +637,7 @@ class MusicSession:
         removed = items.pop(number - 1)
         self.queue = deque(items)
         self._cleanup_track_file(removed)
+        self._schedule_idle_disconnect()
         self._notify()
         return removed
 
@@ -749,39 +813,46 @@ class MusicSession:
         except discord.DiscordException:
             pass
 
-    async def close(self) -> None:
-        async with self.mutation_lock:
-            if self.closed:
-                return
-
-            self.closed = True
-            tracks = (
-                ([self.current] if self.current is not None else [])
-                + (
-                    [self.interrupted_track]
-                    if self.interrupted_track is not None
-                    else []
-                )
-                + list(self.queue)
+    def _close_locked(self) -> None:
+        self.closed = True
+        tracks = (
+            ([self.current] if self.current is not None else [])
+            + (
+                [self.interrupted_track]
+                if self.interrupted_track is not None
+                else []
             )
-            for track in tracks:
-                self._cleanup_track_file(track)
-            self.queue.clear()
-            self.current = None
-            self.radio_station = None
-            self.radio_started_at = None
-            self.interrupted_track = None
-            self.interrupted_elapsed = 0.0
-            self.interrupted_paused = False
-            self._reset_playback_clock()
-            self._notify()
-            self.on_close()
+            + list(self.queue)
+        )
+        for track in tracks:
+            self._cleanup_track_file(track)
+        self.queue.clear()
+        self.current = None
+        self.radio_station = None
+        self.radio_started_at = None
+        self.interrupted_track = None
+        self.interrupted_elapsed = 0.0
+        self.interrupted_paused = False
+        self._reset_playback_clock()
+        self._notify()
+        self.on_close()
 
+    async def _disconnect_voice_client(self) -> None:
         if self.voice_client is not None:
             if self.voice_client.is_playing() or self.voice_client.is_paused():
                 self.voice_client.stop()
             if self.voice_client.is_connected():
                 await self.voice_client.disconnect(force=True)
+
+    async def close(self) -> None:
+        async with self.mutation_lock:
+            if self.closed:
+                return
+
+            self._cancel_idle_disconnect()
+            self._close_locked()
+
+        await self._disconnect_voice_client()
 
 
 class MusicManager:

@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 from discord.ext import commands
@@ -452,6 +452,65 @@ class ConnectTests(unittest.IsolatedAsyncioTestCase):
         token = session.token
         await session.close()
         self.assertIsNone(manager.get_by_token(token))
+
+
+class IdleDisconnectTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnects_after_thirty_minutes_idle(self):
+        on_close = Mock()
+        session = MusicSession(
+            SimpleNamespace(id=1, voice_client=None),
+            on_close,
+            idle_timeout_seconds=0,
+        )
+        session.text_channel = SimpleNamespace(send=AsyncMock())
+
+        await session.connect(FakeChannel(10))
+        idle_task = session.idle_disconnect_task
+        self.assertIsNotNone(idle_task)
+        await idle_task
+
+        self.assertTrue(session.closed)
+        self.assertFalse(session.voice_client.is_connected())
+        on_close.assert_called_once_with()
+        session.text_channel.send.assert_awaited_once()
+        self.assertEqual(
+            "Left the voice channel after 30 minutes of inactivity.",
+            session.text_channel.send.await_args.args[0],
+        )
+
+    async def test_enqueuing_track_cancels_idle_disconnect(self):
+        session = MusicSession(
+            SimpleNamespace(id=1, voice_client=None),
+            lambda: None,
+        )
+        await session.connect(FakeChannel(10))
+        idle_task = session.idle_disconnect_task
+        self.assertIsNotNone(idle_task)
+        track = Track(url="https://youtu.be/queued", title="Queued")
+
+        with patch.object(session, "_start_track", new_callable=AsyncMock):
+            await session.enqueue_tracks([track], None)
+            await asyncio.sleep(0)
+
+        self.assertIsNone(session.idle_disconnect_task)
+        self.assertTrue(idle_task.cancelled())
+        self.assertFalse(session.closed)
+        await session.close()
+
+    async def test_finishing_last_track_starts_idle_disconnect(self):
+        session = MusicSession(
+            SimpleNamespace(id=1, voice_client=None),
+            lambda: None,
+        )
+        await session.connect(FakeChannel(10))
+        track = Track(url="https://youtu.be/current", title="Current")
+
+        with patch.object(session, "_start_track", new_callable=AsyncMock):
+            await session.enqueue_tracks([track], None)
+            await session._finish_track(track, None)
+
+        self.assertIsNotNone(session.idle_disconnect_task)
+        await session.close()
 
 
 class LocalTrackCleanupTests(unittest.IsolatedAsyncioTestCase):
