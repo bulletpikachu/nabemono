@@ -13,6 +13,7 @@ from src.config import (
     MUSIC_WEB_BASE_URL,
     MUSIC_WEB_HOST,
     MUSIC_WEB_PORT,
+    OWNER_ID,
     PERSONA_DASHBOARD_PASSWORD,
     TOKEN,
 )
@@ -77,7 +78,6 @@ long_term_memory = LongTermMemory(
     min_score=MEMORY_MIN_SCORE,
     dedup_min_score=MEMORY_DEDUP_MIN_SCORE,
 )
-OWNER_ID = 373690298855063553
 
 
 def is_owner(user):

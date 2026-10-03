@@ -48,6 +48,7 @@ WIKIPEDIA_MAX_RESULTS = int(os.getenv("WIKIPEDIA_MAX_RESULTS", "5"))
 WIKIPEDIA_MAX_CHARS = int(os.getenv("WIKIPEDIA_MAX_CHARS", "8000"))
 
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
+OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analytics.jsonl")
 MUSIC_TELEMETRY_PATH = os.getenv("MUSIC_TELEMETRY_PATH", "music_telemetry.sqlite3")
 REMINDERS_DB_PATH = os.getenv("REMINDERS_DB_PATH", "reminders.sqlite3")
