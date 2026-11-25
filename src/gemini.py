@@ -3,6 +3,7 @@
 from src.config import GOOGLE_API_KEY
 
 _client = None
+_decisions_client = None
 
 
 def client():
@@ -42,3 +43,20 @@ async def generate_text(model, contents, *, max_output_tokens, thinking_level="M
         ),
     )
     return (getattr(response, "text", None) or "").strip()
+
+
+def decisions_client():
+    """The Decisions API is only on the Developer API's v1beta."""
+    global _decisions_client
+    if _decisions_client is None:
+        from google import genai
+
+        _decisions_client = genai.Client(api_key=GOOGLE_API_KEY, http_options={"api_version": "v1beta"})
+    return _decisions_client
+
+
+async def decide(model, input, questions, *, client_=None):
+    """Ask the Decisions API questions about input; returns the result with its answers."""
+    return await (client_ or decisions_client()).aio.decisions.create(
+        model=model, input=input, questions=questions,
+    )

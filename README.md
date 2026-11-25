@@ -70,9 +70,11 @@ events on disconnect.
 
 In nabemono's main channel (`CHANNEL_ID`), nabemono can speak without being
 @-mentioned. Two Gemini decisions (`GEMINI_DECISION_MODEL`) can follow a message
-that doesn't mention it, each with its own confidence. Each returns structured
-JSON: whether to respond, a confidence, a one-line reason, and the message to
-answer. Both are told to stay quiet by default.
+that doesn't mention it, each with its own confidence. Each is one request to
+the Gemini Decisions API (`gemini-decision-1` by default): the check's prompt
+file is a yes/no question whose calibrated probability is the confidence, and a
+second choice question over the conversation's message ids picks the message
+to answer. Both are told to stay quiet by default.
 
 - **Reply check** (`prompts/autonomy_reply_check.txt`): is someone talking
   directly to nabemono (naming it, following up on what it said, or using

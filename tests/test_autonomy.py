@@ -26,6 +26,10 @@ class FakeMemory:
         return [m for m in self.messages if m.channel.id == channel_id]
 
 
+def no_answer():
+    return SimpleNamespace(answers={"respond": SimpleNamespace(type="noul", noul=0.05, confidence=0.95)})
+
+
 def yes(target="", confidence=0.9):
     return {"respond": True, "confidence": confidence, "reason": "asked the room", "target_message_id": target}
 
@@ -447,13 +451,21 @@ class FollowUpTests(unittest.IsolatedAsyncioTestCase):
 
 class DecisionTests(unittest.IsolatedAsyncioTestCase):
     def test_parse_decision(self):
+        result = SimpleNamespace(answers={
+            "respond": SimpleNamespace(type="noul", noul=0.91, confidence=0.91),
+            "target": SimpleNamespace(type="choice", choice="5", probabilities={"5": 0.8, "4": 0.2}, confidence=0.8),
+        })
         self.assertEqual(
-            {"respond": True, "confidence": 1.0, "reason": "named", "target_message_id": "5"},
-            parse_decision(json.dumps({"respond": True, "confidence": 3, "reason": "named", "target_message_id": 5})),
+            {"respond": True, "confidence": 0.91, "reason": "p(yes)=0.91, target p=0.80", "target_message_id": "5"},
+            parse_decision(result),
         )
-        self.assertIsNone(parse_decision("not json"))
-        self.assertIsNone(parse_decision(json.dumps({"respond": "yes", "confidence": 0.9})))
-        self.assertIsNone(parse_decision(json.dumps({"respond": True, "confidence": "high"})))
+        # REST-shaped dicts work too, and the target question is optional.
+        self.assertEqual(
+            {"respond": False, "confidence": 0.2, "reason": "p(yes)=0.20", "target_message_id": ""},
+            parse_decision({"answers": {"respond": {"type": "noul", "noul": 0.2, "confidence": 0.8}}}),
+        )
+        self.assertIsNone(parse_decision(SimpleNamespace(answers={})))
+        self.assertIsNone(parse_decision({"answers": {"respond": {"noul": "high"}}}))
 
     def test_transcript_has_ids_and_nabemonos_replies(self):
         messages = [
@@ -473,27 +485,27 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         decision = prompts.load_autonomy_decision()
         note = prompts.load_autonomy_note()
 
-        self.assertIn("{transcript}", decision)
-        self.assertIn("respond=false, the default", decision)
+        self.assertIn("Answer no when", decision)
+        self.assertNotIn("{transcript}", decision)
         self.assertIn("{user}", note)
         self.assertTrue(note.startswith("Nobody mentioned you this time"))
 
     async def test_decision_prompt_is_read_from_disk_each_time(self):
         with (
-            patch("src.autonomy.load_autonomy_decision", return_value="CUSTOM RULES\n{transcript}"),
-            patch("src.gemini.generate_text", new=AsyncMock(return_value='{"respond": false, "confidence": 0}')) as generate,
+            patch("src.autonomy.load_autonomy_decision", return_value="CUSTOM RULES"),
+            patch("src.gemini.decide", new=AsyncMock(return_value=no_answer())) as ask,
         ):
             await autonomy.decide([msg(1, "alice", "lol")])
 
-        self.assertEqual("CUSTOM RULES\n[1] alice: lol", generate.await_args.args[1])
+        self.assertEqual("CUSTOM RULES", ask.await_args.args[2]["respond"]["instructions"])
 
     async def test_each_check_uses_its_own_prompt_file(self):
-        generate = AsyncMock(return_value='{"respond": false, "confidence": 0}')
-        with patch("src.gemini.generate_text", new=generate):
+        ask = AsyncMock(return_value=no_answer())
+        with patch("src.gemini.decide", new=ask):
             await autonomy.decide([msg(1, "alice", "hey")], "reply")
             await autonomy.decide([msg(1, "alice", "hey")], "join")
 
-        reply_prompt, join_prompt = (call.args[1] for call in generate.await_args_list)
+        reply_prompt, join_prompt = (call.args[2]["respond"]["instructions"] for call in ask.await_args_list)
         self.assertIn("talking directly to nabemono", reply_prompt)
         self.assertIn("handled by a separate check", join_prompt)
 
@@ -503,16 +515,34 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual("[3] bob (replying to nabemono): yeah?", transcript)
 
-    async def test_decide_asks_gemini_for_structured_json(self):
-        reply = json.dumps({"respond": False, "confidence": 0.1, "reason": "small talk"})
-        with patch("src.gemini.generate_text", new=AsyncMock(return_value=reply)) as generate:
-            decision = await autonomy.decide([msg(1, "alice", "lol")])
+    async def test_decide_asks_the_decisions_api(self):
+        messages = [msg(1, "alice", "anyone know?"), msg(2, "bob", "lol")]
+        with patch("src.gemini.decide", new=AsyncMock(return_value=no_answer())) as ask:
+            decision = await autonomy.decide(messages)
 
         self.assertFalse(decision["respond"])
-        args, kwargs = generate.await_args
-        self.assertEqual(autonomy.GEMINI_DECISION_MODEL, args[0])
-        self.assertIn("[1] alice: lol", args[1])
-        self.assertIs(autonomy.DECISION_SCHEMA, kwargs["json_schema"])
+        model, input, questions = ask.await_args.args
+        self.assertEqual(autonomy.GEMINI_DECISION_MODEL, model)
+        self.assertIn("[1] alice: anyone know?\n[2] bob: lol", input)
+        self.assertEqual("noul", questions["respond"]["type"])
+        self.assertEqual("choice", questions["target"]["type"])
+        self.assertEqual({"1": "", "2": ""}, questions["target"]["criteria"])
+
+    async def test_one_message_skips_the_target_question(self):
+        with patch("src.gemini.decide", new=AsyncMock(return_value=no_answer())) as ask:
+            await autonomy.decide([msg(1, "alice", "hey")])
+
+        self.assertNotIn("target", ask.await_args.args[2])
+
+    async def test_target_options_are_capped_at_the_newest(self):
+        messages = [msg(id, "alice", "hi") for id in range(1, 301)]
+        with patch("src.gemini.decide", new=AsyncMock(return_value=no_answer())) as ask:
+            await autonomy.decide(messages)
+
+        options = list(ask.await_args.args[2]["target"]["criteria"])
+        self.assertEqual(autonomy.MAX_TARGET_OPTIONS, len(options))
+        self.assertEqual("300", options[-1])
+        self.assertEqual("46", options[0])
 
 
 class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):

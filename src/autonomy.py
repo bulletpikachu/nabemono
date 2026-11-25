@@ -13,14 +13,15 @@ doesn't mention nabemono, each with its own confidence:
   after AUTONOMY_MAX_WAIT_SECONDS in a channel that never goes quiet). Skipped
   when the reply check already replied in this window.
 
-Each decision is structured JSON: whether to respond, how confident it is, why,
-and which message to answer. nabemono replies only above that check's confidence
-threshold, only if nobody posted while it was deciding, and not in a window
+Each check is one request to the Gemini Decisions API (GEMINI_DECISION_MODEL,
+gemini-decision-1): a yes/no question whose calibrated probability is the
+confidence, and a choice question for which message to answer. The check's
+prompt file is the yes/no question. nabemono replies only above that check's
+confidence threshold, only if nobody posted while it was deciding, and not in a window
 during which it answered an @-mention.
 """
 
 import asyncio
-import json
 import time
 
 from src import gemini, vision
@@ -79,16 +80,14 @@ def _preview(text, limit=60):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-DECISION_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "respond": {"type": "boolean"},
-        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "reason": {"type": "string"},
-        "target_message_id": {"type": "string"},
-    },
-    "required": ["respond", "confidence", "reason"],
-}
+# The choice question for which message to answer; its options are the message ids.
+TARGET_QUESTION = (
+    "Which message in the Discord conversation above should nabemono respond to? "
+    "Each option is a message id, the number in brackets at the start of a line. "
+    "Pick the message that most calls for nabemono's response, usually the latest relevant one."
+)
+# Gemini allows at most 255 options per choice question.
+MAX_TARGET_OPTIONS = 255
 
 
 def _step_text(step):
@@ -117,35 +116,56 @@ def build_transcript(messages, bot_name=BOT_NAME, replying_to_bot=frozenset()):
     return "\n".join(lines)
 
 
-def parse_decision(text):
-    """The decision as a dict, or None if the model's reply isn't usable."""
+def _field(obj, name):
+    """A field of an SDK response object or of a plain dict."""
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def parse_decision(result):
+    """The Decisions API result as a decision dict, or None if it isn't usable."""
+    answers = _field(result, "answers") or {}
+    respond = _field(answers, "respond")
     try:
-        data = json.loads(text)
+        probability = float(_field(respond, "noul"))
     except (TypeError, ValueError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("respond"), bool):
-        return None
-    try:
-        confidence = float(data.get("confidence", 0))
-    except (TypeError, ValueError):
-        return None
+    probability = max(0.0, min(1.0, probability))
+    target = _field(answers, "target")
+    target_id = str(_field(target, "choice") or "").strip()
+    reason = f"p(yes)={probability:.2f}"
+    if target_id:
+        try:
+            target_probability = float((_field(target, "probabilities") or {}).get(target_id))
+            reason += f", target p={target_probability:.2f}"
+        except (TypeError, ValueError):
+            pass
     return {
-        "respond": data["respond"],
-        "confidence": max(0.0, min(1.0, confidence)),
-        "reason": str(data.get("reason") or "")[:300],
-        "target_message_id": str(data.get("target_message_id") or "").strip(),
+        "respond": probability >= 0.5,
+        "confidence": probability,
+        "reason": reason,
+        "target_message_id": target_id,
     }
+
+
+def build_questions(messages, kind=JOIN):
+    questions = {"respond": {"type": "noul", "instructions": _load_prompt(kind)}}
+    ids = list(dict.fromkeys(str(message.id) for message in messages))[-MAX_TARGET_OPTIONS:]
+    if len(ids) >= 2:
+        # A choice needs at least two options; with one message the target is the latest anyway.
+        questions["target"] = {"type": "choice", "instructions": TARGET_QUESTION, "criteria": {id: "" for id in ids}}
+    return questions
 
 
 async def decide(messages, kind=JOIN, replying_to_bot=frozenset()):
     transcript = build_transcript(messages, replying_to_bot=replying_to_bot)
-    reply = await gemini.generate_text(
+    result = await gemini.decide(
         GEMINI_DECISION_MODEL,
-        _load_prompt(kind).replace("{transcript}", transcript),
-        max_output_tokens=256,
-        json_schema=DECISION_SCHEMA,
+        f"Discord conversation, oldest first:\n{transcript}\n",
+        build_questions(messages, kind),
     )
-    return parse_decision(reply)
+    return parse_decision(result)
 
 
 class AutonomyManager:

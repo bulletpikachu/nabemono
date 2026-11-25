@@ -16,7 +16,7 @@ RESPONSE_REASONING_EFFORT = (os.getenv("RESPONSE_REASONING_EFFORT") or "").strip
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "220"))
 # Autonomous replies: in nabemono's main channel (CHANNEL_ID) a Gemini decision
 # model watches the conversation and decides whether nabemono should join in uninvited.
-GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-3.5-flash-lite").strip()
+GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-decision-1").strip()
 # Decide once a channel has been quiet this long; a nonstop channel is still
 # checked at least every AUTONOMY_MAX_WAIT_SECONDS.
 AUTONOMY_QUIET_SECONDS = float(os.getenv("AUTONOMY_QUIET_SECONDS", "15"))
