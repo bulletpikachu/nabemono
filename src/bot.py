@@ -14,6 +14,7 @@ from src.short_term_memory import MemoryManager
 from src.quotes import get_clear_quote
 from src.classifier import affection_classifier
 from src.response import get_response
+from src.autonomy import AutonomyManager
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
 from src.web import WebServer
@@ -53,7 +54,8 @@ class NabemonoBot(commands.Bot):
 client = NabemonoBot()
 register_canvas_commands(client)
 
-response_memory = MemoryManager(max_messages=10)
+response_memory = MemoryManager(max_messages=10, describe_images=True)
+autonomy = AutonomyManager(response_memory, respond=lambda target: _reply(target, autonomous=True))
 analytics_store = ResponseAnalyticsStore()
 
 
@@ -125,6 +127,23 @@ async def on_ready():
     reminder_scheduler.start(client)
     canvas_scheduler.start(client)
     asyncio.create_task(_prepare_wikipedia())
+
+
+@client.tree.command(name="autonomy", description="pause, resume, or check nabemono's autonomous replies")
+@app_commands.choices(action=[
+    app_commands.Choice(name="status", value="status"),
+    app_commands.Choice(name="pause", value="pause"),
+    app_commands.Choice(name="resume", value="resume"),
+])
+async def autonomy_command(interaction: discord.Interaction, action: app_commands.Choice[str]):
+    if not is_owner(interaction.user):
+        await interaction.response.send_message("uhh.. who are you?", ephemeral=True)
+        return
+    if action.value == "pause":
+        autonomy.paused = True
+    elif action.value == "resume":
+        autonomy.paused = False
+    await interaction.response.send_message(autonomy.status(), ephemeral=True)
 
 
 @client.tree.command(name="clear", description="clears nabemono's short term memory.")
@@ -280,18 +299,29 @@ async def on_message(message):
         return
     
     if message.guild is not None and client.user not in message.mentions:
+        # Not addressed to nabemono: in autonomy channels, the decision model
+        # may still have it join in once the conversation goes quiet.
+        if not message.content.startswith("!"):
+            autonomy.observe(message)
         return
     
     if message.content.lower().startswith("!"):
         return
 
     # -------- SEND RESPONSE --------
+    await _reply(message)
+
+
+async def _reply(message, autonomous=False):
+    """Answer message in its channel. autonomous=True is a reply nobody asked for:
+    get_response marks it as such, and it doesn't touch the author's affection."""
     affection_state = affection_check(get_affection(message.author.name))
     async with message.channel.typing():
         reply_messages, analytics_info = await get_response(
             message,
             affection_state,
             response_memory,
+            autonomous=autonomous,
         )
         for interim in analytics_info.get("interim_messages") or []:
             _store_response_analytics(
@@ -322,9 +352,13 @@ async def on_message(message):
                 message,
                 analytics_info,
             )
+    autonomy.note_spoke(message.channel.id)
 
+    if autonomous:
+        return
     affection = await affection_classifier(message)
-    update_affection(message.author.name, affection)
+    if affection is not None:
+        update_affection(message.author.name, affection)
 
 
 async def _prepare_wikipedia():

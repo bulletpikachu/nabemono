@@ -86,7 +86,7 @@
 {
     "type": "function",
     "name": "interim_message",
-    "description": "Send a short Discord message to the user before continuing with other tools. Use this to acknowledge a lookup or longer task, such as 'searching that up..'. Call this before other tools in the same turn. Do not use this for the final answer.",
+    "description": "Send a short Discord message to the user before continuing with other tools. Use this to acknowledge a lookup or longer task, such as 'give me a second'. Call this before other tools in the same turn. Do not use this for the final answer.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -236,6 +236,25 @@
             }
         },
         "required": ["query"]
+    }
+},
+{
+    "type": "function",
+    "name": "inspect_image",
+    "description": "Ask a vision model about the contents of an image from this channel's recent messages. Images appear in messages as [imgN: description]; use this when that description doesn't answer what the user is asking, such as reading small text, counting things, or checking a detail.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "image_id": {
+                "type": "string",
+                "description": "The image's id as shown in the message, such as 'img3'"
+            },
+            "question": {
+                "type": "string",
+                "description": "What to find out about the image, stated specifically"
+            }
+        },
+        "required": ["image_id", "question"]
     }
 }
 ]

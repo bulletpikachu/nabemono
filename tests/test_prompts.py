@@ -1,9 +1,6 @@
-import base64
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from src.prompts import build_prompt, message_to_turn
@@ -27,53 +24,42 @@ class PromptTests(unittest.TestCase):
             steps_dump=steps_dump,
         )
 
-    def test_message_to_turn_includes_cached_images(self):
-        with TemporaryDirectory() as cache_dir:
-            image_path = Path(cache_dir) / "image.jpg"
-            image_path.write_bytes(b"jpeg-bytes")
-            image = StoredImage(
-                attachment_id=200,
-                filename="image.jpg",
-                content_type="image/jpeg",
-                size=10,
-                cache_path=image_path,
-            )
-
-            turns = message_to_turn(self.make_message(images=[image]))
-
-            self.assertEqual(1, len(turns))
-            self.assertEqual("user_input", turns[0]["type"])
-            self.assertEqual(
-                [
-                    {
-                        "type": "text",
-                        "text": "bushima: caption this @friend",
-                    },
-                    {
-                        "type": "image",
-                        "data": base64.b64encode(b"jpeg-bytes").decode("utf-8"),
-                        "mime_type": "image/jpeg",
-                    },
-                ],
-                turns[0]["content"],
-            )
-
-    def test_message_to_turn_skips_missing_cached_images(self):
+    def make_image(self, image_id="img7", description="a cat on a sofa"):
         image = StoredImage(
             attachment_id=200,
-            filename="missing.jpg",
+            filename="image.jpg",
             content_type="image/jpeg",
             size=10,
-            cache_path="/tmp/does-not-exist-nabemono-image.jpg",
+            cache_path="/tmp/unused-nabemono-image.jpg",
         )
+        image.image_id = image_id
+        image.description = description
+        return image
 
-        with patch("builtins.print"):
-            turns = message_to_turn(self.make_message(images=[image]))
+    def test_message_to_turn_replaces_images_with_descriptions(self):
+        turns = message_to_turn(self.make_message(images=[self.make_image()]))
 
+        self.assertEqual(1, len(turns))
+        self.assertEqual("user_input", turns[0]["type"])
         self.assertEqual(
-            [{"type": "text", "text": "bushima: caption this @friend"}],
+            [{
+                "type": "text",
+                "text": "bushima: caption this @friend\n[img7: a cat on a sofa]",
+            }],
             turns[0]["content"],
         )
+
+    def test_message_to_turn_never_sends_image_data(self):
+        turns = message_to_turn(self.make_message(images=[self.make_image()]))
+
+        self.assertTrue(all(block["type"] == "text" for block in turns[0]["content"]))
+
+    def test_message_to_turn_marks_missing_description(self):
+        image = self.make_image(description=None)
+
+        turns = message_to_turn(self.make_message(images=[image]))
+
+        self.assertIn("[img7: description unavailable]", turns[0]["content"][0]["text"])
 
     def test_message_to_turn_prefers_steps_dump(self):
         steps_dump = [{"type": "assistant_message", "content": "cached"}]
@@ -83,36 +69,34 @@ class PromptTests(unittest.TestCase):
             message_to_turn(self.make_message(steps_dump=steps_dump)),
         )
 
+    def test_image_message_keeps_saved_reply_and_tool_steps(self):
+        saved = [
+            {"type": "user_input", "content": [{"type": "text", "text": "old user turn"}]},
+            {"type": "function_call", "id": "c1", "name": "web_search", "arguments": {"query": "x"}},
+            {"type": "function_result", "name": "web_search", "call_id": "c1",
+             "result": [{"type": "text", "text": "found"}]},
+            {"type": "assistant_message", "content": [{"type": "text", "text": "that's a cat"}]},
+        ]
+        message = self.make_message(images=[self.make_image()], steps_dump=saved)
+
+        turns = message_to_turn(message)
+
+        self.assertEqual(["user_input", "function_call", "function_result", "assistant_message"],
+                         [turn["type"] for turn in turns])
+        # The user turn is rebuilt with the current image text, not the saved one.
+        self.assertIn("[img7: a cat on a sofa]", turns[0]["content"][0]["text"])
+        self.assertEqual(saved[1:], turns[1:])
+
     def test_message_to_turn_keeps_image_message_when_steps_dump_exists(self):
-        with TemporaryDirectory() as cache_dir:
-            image_path = Path(cache_dir) / "image.jpg"
-            image_path.write_bytes(b"jpeg-bytes")
-            image = StoredImage(
-                attachment_id=200,
-                filename="image.jpg",
-                content_type="image/jpeg",
-                size=10,
-                cache_path=image_path,
-            )
-            message = self.make_message(
-                images=[image],
-                steps_dump=[{"type": "assistant_message", "content": "cached"}],
-            )
+        message = self.make_message(
+            images=[self.make_image()],
+            steps_dump=[{"type": "assistant_message", "content": "cached"}],
+        )
 
-            turns = message_to_turn(message)
+        turns = message_to_turn(message)
 
-            self.assertEqual("user_input", turns[0]["type"])
-            self.assertEqual(
-                [
-                    {"type": "text", "text": "bushima: caption this @friend"},
-                    {
-                        "type": "image",
-                        "data": base64.b64encode(b"jpeg-bytes").decode("utf-8"),
-                        "mime_type": "image/jpeg",
-                    },
-                ],
-                turns[0]["content"],
-            )
+        self.assertEqual("user_input", turns[0]["type"])
+        self.assertIn("[img7: a cat on a sofa]", turns[0]["content"][0]["text"])
 
 
 class ReplyContextTests(unittest.IsolatedAsyncioTestCase):

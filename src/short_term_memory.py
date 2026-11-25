@@ -17,6 +17,11 @@ class StoredImage:
         self.content_type = content_type
         self.size = size
         self.cache_path = str(cache_path)
+        # Set by src.vision.register when descriptions are enabled.
+        self.image_id = None
+        self.channel_id = None
+        self.description = None
+        self.description_task = None
 
 
 class StoredMessage:
@@ -57,8 +62,9 @@ class StoredMessage:
         )
 
 class MemoryManager:
-    def __init__(self, max_messages=10, image_cache_dir=None):
+    def __init__(self, max_messages=10, image_cache_dir=None, describe_images=False):
         self.max_messages = max_messages
+        self.describe_images = describe_images
         self.image_cache_dir = Path(
             image_cache_dir or os.getenv("IMAGE_CACHE_DIR", ".cache/images")
         )
@@ -102,15 +108,18 @@ class MemoryManager:
                 )
                 continue
 
-            images.append(
-                StoredImage(
-                    attachment_id=getattr(attachment, "id", None),
-                    filename=getattr(attachment, "filename", ""),
-                    content_type=content_type,
-                    size=getattr(attachment, "size", len(image_bytes)),
-                    cache_path=cache_path,
-                )
+            image = StoredImage(
+                attachment_id=getattr(attachment, "id", None),
+                filename=getattr(attachment, "filename", ""),
+                content_type=content_type,
+                size=getattr(attachment, "size", len(image_bytes)),
+                cache_path=cache_path,
             )
+            if self.describe_images:
+                from src import vision
+
+                vision.register(image, message.channel.id)
+            images.append(image)
         return images
 
     def _cache_path_for(self, message, attachment):
@@ -122,6 +131,10 @@ class MemoryManager:
 
     def _delete_cached_images(self, message):
         for image in getattr(message, "images", []):
+            if getattr(image, "image_id", None):
+                from src import vision
+
+                vision.unregister(image)
             try:
                 Path(image.cache_path).unlink(missing_ok=True)
             except Exception as error:

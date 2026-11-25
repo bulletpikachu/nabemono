@@ -1,7 +1,8 @@
-import base64
 import re
 from pathlib import Path
 from src.short_term_memory import MemoryManager
+from src import vision
+from src.config import NATIVE_IMAGE_LIMIT
 from src.affection import affection_check, get_users, get_affection
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -34,18 +35,35 @@ def clean_content(message):
     return content
 
 
+AUTONOMY_NOTE = (
+    "\n\nNobody mentioned you this time. You chose to join the conversation on your own, "
+    "replying to {user}'s message. Speak up the way a person would when chiming in: briefly, "
+    "naturally, and without saying you were asked or explaining why you joined."
+)
+
+
 async def build_prompt(
     message,
     affection="neutral",
     memory: MemoryManager = None,
+    autonomous=False,
 ):
     # CONTEXT
     system_prompt = load_system_prompt()
     context = memory.get_messages(message.channel.id, 10, False) if memory else []
     reply_context = await replied_message_context(message)
+    context_images = [
+        image for context_message in context for image in getattr(context_message, "images", [])
+    ]
+    if vision.native_mode():
+        # Attach only the most recent images; older ones stay as id markers.
+        attach_ids = {image.image_id for image in context_images[-NATIVE_IMAGE_LIMIT:]} if NATIVE_IMAGE_LIMIT > 0 else set()
+    else:
+        attach_ids = None
+        await vision.wait_for_descriptions(context_images)
     chat_history = []
     for context_message in context:
-        turns = message_to_turn(context_message)
+        turns = message_to_turn(context_message, attach_ids)
         if (
             reply_context
             and context_message.id == message.id
@@ -74,6 +92,8 @@ async def build_prompt(
         )
         .replace("{time}", time_pacific)
     )
+    if autonomous:
+        prompt += AUTONOMY_NOTE.replace("{user}", message.author.name)
 
     # RETURN
     print(f"[PROMPT]: {prompt}")
@@ -101,34 +121,38 @@ async def replied_message_context(message):
     return f'[REPLIED TO MESSAGE: "{replied_content}"]'
 
 
-def message_to_turn(message):
-    if message.steps_dump and not getattr(message, "images", []):
-        return message.steps_dump
+def message_to_turn(message, attach_ids=None):
+    """Build a message's user turn.
 
-    content = [{
-        "type": "text",
-        "text": f"{message.author.name}: {clean_content(message)}",
-    }]
-    for image in getattr(message, "images", []):
-        image_content = image_to_content(image)
-        if image_content:
-            content.append(image_content)
+    attach_ids is None in describe mode: each image becomes its Gemini
+    description. In native mode it holds the ids of the images to attach as
+    image blocks; any other image becomes a marker the inspect_image tool takes.
+    """
+    images = getattr(message, "images", [])
+    if message.steps_dump and not images:
+        return message.steps_dump
+    # A message with images rebuilds its user turn (image descriptions and
+    # attachments change between requests), then keeps the saved reply and tool
+    # steps after it, so nabemono still remembers what it did for that message.
+    saved_steps = [
+        step for step in (message.steps_dump or []) if step.get("type") != "user_input"
+    ]
+
+    text = f"{message.author.name}: {clean_content(message)}"
+    placeholders = []
+    blocks = []
+    for image in images:
+        if attach_ids is None:
+            placeholders.append(vision.image_placeholder(image))
+            continue
+        block = vision.image_block(image) if image.image_id in attach_ids else None
+        placeholders.append(vision.native_placeholder(image, attached=block is not None))
+        if block is not None:
+            blocks.append(block)
+    if placeholders:
+        text = "\n".join([text, *placeholders])
 
     return [{
         "type": "user_input",
-        "content": content,
-    }]
-
-
-def image_to_content(image):
-    try:
-        image_bytes = Path(image.cache_path).read_bytes()
-    except Exception as error:
-        print(f"[IMAGE PROMPT ERROR]: skipped {image.cache_path}: {error}")
-        return None
-
-    return {
-        "type": "image",
-        "data": base64.b64encode(image_bytes).decode("utf-8"),
-        "mime_type": image.content_type,
-    }
+        "content": [{"type": "text", "text": text}, *blocks],
+    }, *saved_steps]

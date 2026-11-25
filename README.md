@@ -66,6 +66,29 @@ daily DM uses the last successful cache and marks it as stale. Feed URLs are
 encrypted in SQLite, omitted from responses and logs, and deleted with cached
 events on disconnect.
 
+## Autonomous replies
+
+In the channels listed in `AUTONOMY_CHANNEL_IDS`, nabemono can join a
+conversation without being mentioned. Each message that doesn't mention it
+restarts a quiet-window timer. Once the channel has been quiet for
+`AUTONOMY_QUIET_SECONDS` (15 by default), or after `AUTONOMY_MAX_WAIT_SECONDS`
+in a channel that never goes quiet, the last 10 messages go to a Gemini model
+(`GEMINI_DECISION_MODEL`), which returns structured JSON: whether to respond,
+a confidence, a one-line reason, and the message to answer. The model is told
+to stay quiet by default and to speak up only when nabemono is named, a
+question to the room goes unanswered, or someone follows up on what it said.
+
+nabemono replies only when the decision says yes with at least
+`AUTONOMY_MIN_CONFIDENCE`, no message arrived while it was deciding, and it
+hasn't spoken in that channel within `AUTONOMY_COOLDOWN_SECONDS` (any reply,
+mentioned or not, starts the cooldown). Bot messages, messages starting with
+`!`, and messages that mention nabemono never trigger a decision; mentions are
+answered as usual. An autonomous reply is told it wasn't addressed, can use
+only `AUTONOMY_ALLOWED_TOOLS` (search, Wikipedia, persona facts, channel history
+and image questions by default), and doesn't change anyone's affection score.
+Every decision is logged as an `[AUTONOMY]` line. The owner can run
+`/autonomy pause`, `/autonomy resume`, or `/autonomy status`.
+
 ## Persona dashboard on Synology
 
 The bot starts a password-protected persona dashboard on container port 8080.

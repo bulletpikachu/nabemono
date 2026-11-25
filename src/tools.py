@@ -616,6 +616,34 @@ async def wikipedia_page(original_message, title):
 
 
 
+async def inspect_image(original_message, image_id, question):
+    print("[TOOL] inspect_image")
+    from src import vision
+
+    text = (question or "").strip()
+    if not text:
+        raise ValueError("question must not be empty")
+    image = vision.get_image(image_id)
+    # Only images from the channel being answered, so one channel's images
+    # cannot be read from another.
+    if image is None or image.channel_id != original_message.channel.id:
+        return json.dumps(
+            {
+                "image_id": str(image_id),
+                "found": False,
+                "note": "No such image in this channel's recent messages. Use an id shown as [imgN: ...].",
+            },
+            ensure_ascii=False,
+        )
+    answer = await vision.ask_about_image(
+        image.cache_path, image.content_type, text, max_tokens=1024, thinking_level="LOW"
+    )
+    return json.dumps(
+        {"image_id": image.image_id, "found": True, "question": text, "answer": answer},
+        ensure_ascii=False,
+    )
+
+
 async def persona_search(original_message, query):
     print("[TOOL] persona_search")
     from src.persona.service import persona_store
@@ -657,6 +685,7 @@ available_functions = {
     "wikipedia_search": wikipedia_search,
     "wikipedia_page": wikipedia_page,
     "persona_search": persona_search,
+    "inspect_image": inspect_image,
 }
 
 async def execute_tool_call(original_message, tool_call):

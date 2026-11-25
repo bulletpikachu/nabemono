@@ -5,10 +5,59 @@ load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
 
-RESPONSE_MODEL = os.getenv("RESPONSE_MODEL")
-RESPONSE_PROVIDER = os.getenv("RESPONSE_PROVIDER", "google").strip().lower()
-GOOGLE_RESPONSE_MODEL = os.getenv("GOOGLE_RESPONSE_MODEL", "gemini-2.5-flash")
-AFFECTION_MODEL = os.getenv("AFFECTION_MODEL")
+# Response model, reached through Sub2API's OpenAI-compatible endpoint.
+RESPONSE_API_URL = (os.getenv("RESPONSE_API_URL") or "https://sub2api.bulletmaji.me/v1").strip()
+RESPONSE_API_KEY = os.getenv("RESPONSE_API_KEY")
+RESPONSE_MODEL = (os.getenv("RESPONSE_MODEL") or "deepseek-v4-1-flash-1017").strip()
+# Sent as reasoning_effort (for example low, medium or high). Empty sends nothing,
+# so the model uses the provider's default.
+RESPONSE_REASONING_EFFORT = (os.getenv("RESPONSE_REASONING_EFFORT") or "").strip().lower()
+# The bridge allows 90s per Vibe run and one retry, plus up to 30s queued.
+RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "220"))
+# Autonomous replies: in these channels a Gemini decision model watches the
+# conversation and decides whether nabemono should join in uninvited.
+AUTONOMY_CHANNEL_IDS = {
+    int(part) for part in (os.getenv("AUTONOMY_CHANNEL_IDS") or "").replace(" ", "").split(",") if part
+}
+GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-3.5-flash-lite").strip()
+# Decide once a channel has been quiet this long; a nonstop channel is still
+# checked at least every AUTONOMY_MAX_WAIT_SECONDS.
+AUTONOMY_QUIET_SECONDS = float(os.getenv("AUTONOMY_QUIET_SECONDS", "15"))
+AUTONOMY_MAX_WAIT_SECONDS = float(os.getenv("AUTONOMY_MAX_WAIT_SECONDS", "120"))
+AUTONOMY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_MIN_CONFIDENCE", "0.7"))
+# No autonomous reply for this long after nabemono last spoke in the channel.
+AUTONOMY_COOLDOWN_SECONDS = float(os.getenv("AUTONOMY_COOLDOWN_SECONDS", "60"))
+AUTONOMY_ALLOWED_TOOLS = {
+    name for name in (
+        os.getenv("AUTONOMY_ALLOWED_TOOLS")
+        or "web_search,visit_page,wikipedia_search,wikipedia_page,persona_search,read_channel_history,inspect_image"
+    ).replace(" ", "").split(",") if name
+}
+
+# Tool rounds allowed in one reply, and what nabemono says when it runs out.
+# The turn is saved, so a follow-up like "continue" sees every tool result so far.
+RESPONSE_MAX_TOOL_ROUNDS = int(os.getenv("RESPONSE_MAX_TOOL_ROUNDS", "8"))
+RESPONSE_TOOL_LIMIT_MESSAGE = (
+    os.getenv("RESPONSE_TOOL_LIMIT_MESSAGE")
+    or "i hit my limit on tool calls for this one. say continue and i'll pick up where i left off."
+)
+RESPONSE_FALLBACK_MESSAGE = (
+    os.getenv("RESPONSE_FALLBACK_MESSAGE")
+    or "ugh my brain just glitched.. try again in a bit?"
+)
+# Gemini handles the side jobs: affection scoring and image descriptions.
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+GEMINI_AFFECTION_MODEL = (os.getenv("GEMINI_AFFECTION_MODEL") or "gemini-3.5-flash-lite").strip()
+GEMINI_VISION_MODEL = (os.getenv("GEMINI_VISION_MODEL") or "gemini-3.5-flash-lite").strip()
+# How the response model gets images: "describe" sends Gemini's text description in
+# each image's place; "native" attaches the image itself (needs the bridge's
+# --rewrite-upstream mode and a model that accepts images). Native mode also
+# drops the inspect_image tool.
+RESPONSE_IMAGE_MODE = (os.getenv("RESPONSE_IMAGE_MODE") or "describe").strip().lower()
+# Native mode attaches at most this many of the most recent images per request.
+NATIVE_IMAGE_LIMIT = int(os.getenv("NATIVE_IMAGE_LIMIT", "4"))
+NATIVE_IMAGE_MAX_BYTES = int(os.getenv("NATIVE_IMAGE_MAX_BYTES", str(5 * 1024 * 1024)))
+VISION_DESCRIPTION_TIMEOUT = float(os.getenv("VISION_DESCRIPTION_TIMEOUT", "20"))
 
 AFFECTION_PATH = os.getenv("AFFECTION_PATH", "affection.csv")
 
@@ -61,6 +110,3 @@ PERSONA_DASHBOARD_PASSWORD = os.getenv(
 WEB_HOST = os.getenv("WEB_HOST", "0.0.0.0")
 WEB_PORT = int(os.getenv("WEB_PORT", "8080"))
 WEB_BASE_URL = os.getenv("WEB_BASE_URL", "").rstrip("/")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
