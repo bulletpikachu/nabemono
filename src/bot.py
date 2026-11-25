@@ -2,7 +2,7 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 from src.config import (
-    CHANNEL_ID,
+    CHANNEL_IDS,
     OWNER_ID,
     PERSONA_DASHBOARD_PASSWORD,
     TOKEN,
@@ -294,7 +294,7 @@ async def on_message(message):
         return
 
     if message.content.lower().startswith("yo betanine"):
-        if message.channel.id != CHANNEL_ID:
+        if message.channel.id not in CHANNEL_IDS:
             return
         sticker = discord.utils.get(message.guild.stickers, id=1485928821038383314)
         await message.channel.send(stickers=[sticker])

@@ -105,17 +105,29 @@ class StartupSummaryTests(unittest.TestCase):
 
 
 class ChannelTests(unittest.TestCase):
-    def test_defaults_to_channel_id(self):
-        with patch.object(autonomy, "CHANNEL_ID", 1509365973633732789):
+    def test_defaults_to_channel_ids(self):
+        with patch.object(autonomy, "CHANNEL_IDS", frozenset({1509365973633732789, 42})):
             manager = AutonomyManager(SimpleNamespace(), AsyncMock())
 
-        self.assertEqual({1509365973633732789}, manager.channel_ids)
+        self.assertEqual({1509365973633732789, 42}, manager.channel_ids)
+        self.assertTrue(manager.enabled_for(42))
+        self.assertFalse(manager.enabled_for(7))
 
     def test_unset_channel_id_enables_nothing(self):
-        with patch.object(autonomy, "CHANNEL_ID", 0):
+        with patch.object(autonomy, "CHANNEL_IDS", frozenset()):
             manager = AutonomyManager(SimpleNamespace(), AsyncMock())
 
         self.assertEqual(set(), manager.channel_ids)
+
+    def test_parse_channel_ids(self):
+        from src.config import parse_channel_ids
+
+        with patch("builtins.print"):
+            self.assertEqual({1, 2, 3}, parse_channel_ids(" 1, 2,,3 ,"))
+            self.assertEqual({5}, parse_channel_ids("5"))
+            self.assertEqual(frozenset(), parse_channel_ids(""))
+            self.assertEqual(frozenset(), parse_channel_ids(None))
+            self.assertEqual({7}, parse_channel_ids("abc, 7, 0"))
 
 
 class MainFlagTests(unittest.TestCase):

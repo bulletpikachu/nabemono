@@ -14,7 +14,7 @@ RESPONSE_MODEL = (os.getenv("RESPONSE_MODEL") or "deepseek-v4-1-flash-1017").str
 RESPONSE_REASONING_EFFORT = (os.getenv("RESPONSE_REASONING_EFFORT") or "").strip().lower()
 # The bridge allows 90s per Vibe run and one retry, plus up to 30s queued.
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "220"))
-# Autonomous replies: in nabemono's main channel (CHANNEL_ID) a Gemini decision
+# Autonomous replies: in nabemono's channels (CHANNEL_ID) a Gemini decision
 # model watches the conversation and decides whether nabemono should join in uninvited.
 GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-decision-1").strip()
 # Decide once a channel has been quiet this long; a nonstop channel is still
@@ -87,7 +87,25 @@ WIKIPEDIA_ZIM_PREFIX = os.getenv("WIKIPEDIA_ZIM_PREFIX", "wikipedia_en_all_mini"
 WIKIPEDIA_MAX_RESULTS = int(os.getenv("WIKIPEDIA_MAX_RESULTS", "5"))
 WIKIPEDIA_MAX_CHARS = int(os.getenv("WIKIPEDIA_MAX_CHARS", "8000"))
 
-CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
+
+
+def parse_channel_ids(value):
+    """CHANNEL_ID as a set of ints: one id, or several separated by commas."""
+    ids = set()
+    for part in (value or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ids.add(int(part))
+        except ValueError:
+            print(f"[CONFIG]: ignoring CHANNEL_ID entry {part!r}: not a number")
+    ids.discard(0)
+    return frozenset(ids)
+
+
+# nabemono's channels: one id, or several separated by commas.
+CHANNEL_IDS = parse_channel_ids(os.getenv("CHANNEL_ID"))
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analytics.jsonl")
 REMINDERS_DB_PATH = os.getenv("REMINDERS_DB_PATH", "reminders.sqlite3")

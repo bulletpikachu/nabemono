@@ -68,7 +68,7 @@ events on disconnect.
 
 ## Autonomous replies
 
-In nabemono's main channel (`CHANNEL_ID`), nabemono can speak without being
+In nabemono's channels (`CHANNEL_ID`, one id or several separated by commas), nabemono can speak without being
 @-mentioned. Two Gemini decisions (`GEMINI_DECISION_MODEL`) can follow a message
 that doesn't mention it, each with its own confidence. Each is one request to
 the Gemini Decisions API (`gemini-decision-1` by default): the check's prompt

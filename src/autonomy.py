@@ -1,6 +1,6 @@
 """Autonomous replies: Gemini decision models decide when nabemono speaks unprompted.
 
-In nabemono's main channel (CHANNEL_ID), two decisions can follow a message that
+In nabemono's channels (CHANNEL_ID, comma-separated), two decisions can follow a message that
 doesn't mention nabemono, each with its own confidence:
 
 - the reply check (prompts/autonomy_reply_check.txt): is someone talking
@@ -33,7 +33,7 @@ from src.config import (
     AUTONOMY_QUIET_SECONDS,
     AUTONOMY_REPLY_FOLLOWUP_MESSAGES,
     AUTONOMY_REPLY_MIN_CONFIDENCE,
-    CHANNEL_ID,
+    CHANNEL_IDS,
     GEMINI_DECISION_MODEL,
 )
 
@@ -173,8 +173,8 @@ class AutonomyManager:
         """respond(target, kind) sends the reply; kind is "reply" or "join"."""
         self.memory = memory
         self.respond = respond
-        # Autonomy runs in nabemono's main channel, CHANNEL_ID.
-        default = {CHANNEL_ID} if CHANNEL_ID else set()
+        # Autonomy runs in nabemono's channels, CHANNEL_ID (comma-separated).
+        default = CHANNEL_IDS
         self.channel_ids = set(default if channel_ids is None else channel_ids)
         self.decide = decide_fn or decide
         self.clock = clock
