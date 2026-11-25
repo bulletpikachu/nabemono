@@ -135,7 +135,7 @@ class ReplyContextTests(unittest.IsolatedAsyncioTestCase):
         memory = SimpleNamespace(get_messages=lambda *args: [message])
 
         with (
-            patch("src.prompts.load_system_prompt", return_value="{long_term_memory} {affection} {time}"),
+            patch("src.prompts.load_system_prompt", return_value="{affection} {time}"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch("builtins.print"),
         ):

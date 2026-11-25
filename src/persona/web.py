@@ -64,6 +64,9 @@ class PersonaDashboard:
         app.router.add_get("/assets/persona.css", self.stylesheet)
         app.router.add_get("/assets/persona.js", self.javascript)
         app.router.add_get("/assets/persona-login.js", self.login_javascript)
+        app.router.add_get("/assets/noto-sans-mono.woff2", self.font)
+        app.router.add_get("/assets/favicon.png", self.favicon)
+        app.router.add_get("/favicon.ico", self.favicon)
 
     def _disabled(self) -> None:
         if not self.password:
@@ -256,6 +259,12 @@ class PersonaDashboard:
         if not deleted:
             raise web.HTTPNotFound(text="Persona fact not found.")
         return web.json_response({"deleted": True})
+
+    async def font(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(STATIC_DIR / "noto-sans-mono.woff2")
+
+    async def favicon(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(STATIC_DIR / "favicon.png")
 
     async def stylesheet(self, request: web.Request) -> web.FileResponse:
         return web.FileResponse(STATIC_DIR / "persona.css")

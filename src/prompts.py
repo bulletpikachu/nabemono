@@ -38,7 +38,6 @@ async def build_prompt(
     message,
     affection="neutral",
     memory: MemoryManager = None,
-    long_term_memories=None,
 ):
     # CONTEXT
     system_prompt = load_system_prompt()
@@ -63,20 +62,12 @@ async def build_prompt(
         chat_history.extend(turns)
 
 
-    # LONG TERM MEMORY
-    long_term_memory = "\n".join(
-        [f"- {memory.content}" for memory in (long_term_memories or [])]
-    )
-    if not long_term_memory:
-        long_term_memory = "- none"
-
     # TIME
     time_pacific = datetime.now(ZoneInfo("America/Los_Angeles")).isoformat()
 
     # BUILD PROMPT
     prompt = (
         system_prompt
-        .replace("{long_term_memory}", long_term_memory)
         .replace(
             "{affection}",
             load_affection(affection).replace("{user}", message.author.name),

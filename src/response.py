@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import re
 import json
 from types import SimpleNamespace
 
@@ -12,7 +11,6 @@ from google.genai import types
 from src.config import (
     GOOGLE_API_KEY,
     GOOGLE_RESPONSE_MODEL,
-    GOOGLE_STRONG_RESPONSE_MODEL,
     OPENROUTER_API_KEY,
     RESPONSE_MODEL,
     RESPONSE_PROVIDER,
@@ -31,66 +29,7 @@ MAX_TOOL_ROUNDS = 8
 GOOGLE_UNAVAILABLE_RETRY_SECONDS = 5
 GOOGLE_UNAVAILABLE_RETRY_ATTEMPTS = 2
 google_client = None
-_LOCK_IN_RE = re.compile(
-    r"^(?P<mentions>(?:<@!?\d+>\s*|@\S+\s+)*)lock\s+in\b(?:\s*[,:;!.-]*)\s*",
-    re.IGNORECASE,
-)
-
-
-def _lock_in_match(text):
-    if not text:
-        return None
-    return _LOCK_IN_RE.match(text.lstrip())
-
-
-def is_lock_in_request(message):
-    return _lock_in_match(getattr(message, "content", None) or "") is not None
-
-
-def strip_lock_in_prefix(text):
-    if not text:
-        return text
-    stripped = text.lstrip()
-    leading = text[: len(text) - len(stripped)]
-    match = _LOCK_IN_RE.match(stripped)
-    if not match:
-        return text
-    mentions = match.group("mentions") or ""
-    rest = stripped[match.end():]
-    return f"{leading}{mentions}{rest}".rstrip()
-
-
-def _strip_lock_in_from_history(history, message):
-    author_name = getattr(getattr(message, "author", None), "name", None)
-    author_prefix = f"{author_name}: " if author_name else None
-    for step in reversed(history):
-        if step.get("type") != "user_input":
-            continue
-        for block in step.get("content") or []:
-            if not isinstance(block, dict) or block.get("type") != "text":
-                continue
-            text = block.get("text") or ""
-            lines = text.split("\n")
-            for index in range(len(lines) - 1, -1, -1):
-                line = lines[index]
-                if author_prefix and line.startswith(author_prefix):
-                    body = line[len(author_prefix):]
-                    stripped = strip_lock_in_prefix(body)
-                    if stripped != body:
-                        lines[index] = author_prefix + stripped
-                        block["text"] = "\n".join(lines)
-                        return
-                stripped = strip_lock_in_prefix(line)
-                if stripped != line:
-                    lines[index] = stripped
-                    block["text"] = "\n".join(lines)
-                    return
-        return
-
-
-def _active_response_backend(lock_in=False):
-    if lock_in:
-        return "google", GOOGLE_STRONG_RESPONSE_MODEL
+def _active_response_backend():
     if RESPONSE_PROVIDER == "openrouter":
         return "openrouter", RESPONSE_MODEL
     return "google", GOOGLE_RESPONSE_MODEL
@@ -731,20 +670,12 @@ async def _request_completion(system_instruction, history, model=None, provider=
     return await _request_google(system_instruction, history, model=model)
 
 
-async def get_response(message, affection="neutral", memory=None, long_term_memories=None):
+async def get_response(message, affection="neutral", memory=None):
     
     # ------- BUILD PROMPT -------
-    prompt = await build_prompt(
-        message,
-        affection,
-        memory,
-        long_term_memories=long_term_memories,
-    )
+    prompt = await build_prompt(message, affection, memory)
     history = list(prompt[1])
-    lock_in = is_lock_in_request(message)
-    if lock_in:
-        _strip_lock_in_from_history(history, message)
-    provider_name, model_name = _active_response_backend(lock_in)
+    provider_name, model_name = _active_response_backend()
     print(f"[PROVIDER]: {provider_name} ({model_name})")
 
     # ------- CALL LLM -------

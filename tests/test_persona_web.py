@@ -4,8 +4,7 @@ from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from src.music.player import MusicManager
-from src.music.web.server import create_music_web_app
+from src.web import create_web_app
 from src.persona.store import PersonaStore
 
 
@@ -15,12 +14,10 @@ class PersonaWebTests(unittest.IsolatedAsyncioTestCase):
         self.store = PersonaStore(
             Path(self.temp_dir.name) / "persona.sqlite3"
         )
-        app = create_music_web_app(
-            MusicManager(),
-            self.temp_dir.name,
-            "http://example.test",
+        app = create_web_app(
             self.store,
             "correct horse battery staple",
+            "http://example.test",
         )
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
@@ -162,12 +159,10 @@ class PersonaWebTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_missing_password_fails_closed(self):
-        app = create_music_web_app(
-            MusicManager(),
-            self.temp_dir.name,
-            "http://example.test",
+        app = create_web_app(
             self.store,
             "",
+            "http://example.test",
         )
         client = TestClient(TestServer(app))
         await client.start_server()
@@ -178,12 +173,10 @@ class PersonaWebTests(unittest.IsolatedAsyncioTestCase):
             await client.close()
 
     async def test_https_origin_marks_cookie_secure(self):
-        app = create_music_web_app(
-            MusicManager(),
-            self.temp_dir.name,
-            "https://nabemono.bulletmaji.me",
+        app = create_web_app(
             self.store,
             "password",
+            "https://nabemono.bulletmaji.me",
         )
         client = TestClient(TestServer(app))
         await client.start_server()
