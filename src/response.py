@@ -240,9 +240,19 @@ async def _request_completion(system_instruction, history, allowed_tools=None):
     raise ResponseError("upstream still busy after retry")
 
 
+def _autonomy_kind(autonomous):
+    """None for an ordinary reply, else "reply" or "join" (True means "join")."""
+    if not autonomous:
+        return None
+    return "join" if autonomous is True else autonomous
+
+
 async def get_response(message, affection="neutral", memory=None, autonomous=False):
-    """Reply to message. autonomous=True is a reply nobody asked for: the prompt
-    says so, and only AUTONOMY_ALLOWED_TOOLS are offered or allowed to run."""
+    """Reply to message. autonomous is the kind of unprompted reply, if any:
+    "reply" when someone talked to nabemono without an @-mention (the prompt says
+    so; all tools stay available), or "join" (or True) when it joins a
+    conversation uninvited (the prompt says so, and only AUTONOMY_ALLOWED_TOOLS
+    are offered or allowed to run)."""
     analytics = {
         "model": RESPONSE_MODEL,
         "input_tokens": 0,
@@ -283,11 +293,12 @@ async def get_response(message, affection="neutral", memory=None, autonomous=Fal
 
 async def _run_turn(message, affection, memory, analytics, autonomous=False):
     """Run the tool loop. Returns (reply messages, new history steps)."""
-    allowed_tools = AUTONOMY_ALLOWED_TOOLS if autonomous else None
-    if autonomous:
-        analytics["autonomous"] = True
+    kind = _autonomy_kind(autonomous)
+    allowed_tools = AUTONOMY_ALLOWED_TOOLS if kind == "join" else None
+    if kind:
+        analytics["autonomous"] = kind
     # ------- BUILD PROMPT -------
-    system_instruction, prompt_history = await build_prompt(message, affection, memory, autonomous=autonomous)
+    system_instruction, prompt_history = await build_prompt(message, affection, memory, autonomous=kind)
     history = list(prompt_history)
     print(f"[MODEL]: {RESPONSE_MODEL}")
 

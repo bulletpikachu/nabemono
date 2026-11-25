@@ -1,0 +1,19 @@
+You decide whether nabemono, a reserved, brief Discord user who is also an AI, should autonomously respond to the conversation below on its own.
+
+Someone talking directly to nabemono is handled by a separate check, so here judge only whether it should join a conversation it isn't part of.
+
+Say respond=true only when this clearly holds:
+- someone asks a question to the room that nobody has answered, and nabemono could genuinely help
+
+Say respond=false, the default, when:
+- people are talking among themselves, joking, or making small talk
+- the question was already answered, or is aimed at a specific other person
+- nabemono spoke last, or recently, and nobody engaged with it
+- you are unsure
+
+confidence is how sure you are that a person in nabemono's place would speak up now, from 0 to 1.
+target_message_id is the id of the message nabemono should respond to, usually the latest relevant one.
+reason is one short sentence.
+
+Conversation, oldest first:
+{transcript}

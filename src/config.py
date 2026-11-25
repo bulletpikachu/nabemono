@@ -14,19 +14,22 @@ RESPONSE_MODEL = (os.getenv("RESPONSE_MODEL") or "deepseek-v4-1-flash-1017").str
 RESPONSE_REASONING_EFFORT = (os.getenv("RESPONSE_REASONING_EFFORT") or "").strip().lower()
 # The bridge allows 90s per Vibe run and one retry, plus up to 30s queued.
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "220"))
-# Autonomous replies: in these channels a Gemini decision model watches the
-# conversation and decides whether nabemono should join in uninvited.
-AUTONOMY_CHANNEL_IDS = {
-    int(part) for part in (os.getenv("AUTONOMY_CHANNEL_IDS") or "").replace(" ", "").split(",") if part
-}
+# Autonomous replies: in nabemono's main channel (CHANNEL_ID) a Gemini decision
+# model watches the conversation and decides whether nabemono should join in uninvited.
 GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-3.5-flash-lite").strip()
 # Decide once a channel has been quiet this long; a nonstop channel is still
 # checked at least every AUTONOMY_MAX_WAIT_SECONDS.
 AUTONOMY_QUIET_SECONDS = float(os.getenv("AUTONOMY_QUIET_SECONDS", "15"))
 AUTONOMY_MAX_WAIT_SECONDS = float(os.getenv("AUTONOMY_MAX_WAIT_SECONDS", "120"))
 AUTONOMY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_MIN_CONFIDENCE", "0.7"))
-# No autonomous reply for this long after nabemono last spoke in the channel.
-AUTONOMY_COOLDOWN_SECONDS = float(os.getenv("AUTONOMY_COOLDOWN_SECONDS", "60"))
+# The reply check: is someone talking directly to nabemono, and does their
+# message warrant a reply?
+AUTONOMY_REPLY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_REPLY_MIN_CONFIDENCE", "0.7"))
+# It runs right away on each of this many messages after nabemono sends a
+# message, and not otherwise. 0 turns the reply check off.
+AUTONOMY_REPLY_FOLLOWUP_MESSAGES = int(os.getenv("AUTONOMY_REPLY_FOLLOWUP_MESSAGES", "10"))
+# Detailed autonomy logging (same as running with --log-autonomy).
+AUTONOMY_LOG = (os.getenv("AUTONOMY_LOG") or "").strip().lower() in {"1", "true", "yes", "on"}
 AUTONOMY_ALLOWED_TOOLS = {
     name for name in (
         os.getenv("AUTONOMY_ALLOWED_TOOLS")

@@ -1,5 +1,5 @@
-from src.main import run_bot
+from src.main import main
 
 
 if __name__ == '__main__':
-    run_bot()
+    main()

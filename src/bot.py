@@ -55,7 +55,7 @@ client = NabemonoBot()
 register_canvas_commands(client)
 
 response_memory = MemoryManager(max_messages=10, describe_images=True)
-autonomy = AutonomyManager(response_memory, respond=lambda target: _reply(target, autonomous=True))
+autonomy = AutonomyManager(response_memory, respond=lambda target, kind: _reply(target, autonomous=kind))
 analytics_store = ResponseAnalyticsStore()
 
 
@@ -124,6 +124,7 @@ async def on_ready():
     await client.change_presence(status=discord.Status.online, activity=game)
 
     print(f"Logged in as {client.user}")
+    print(f"[AUTONOMY]: {autonomy.startup_summary()}")
     reminder_scheduler.start(client)
     canvas_scheduler.start(client)
     asyncio.create_task(_prepare_wikipedia())
@@ -152,6 +153,7 @@ async def clear(interaction: discord.Interaction):
         await interaction.response.send_message("i don't want to forget!!")
         return
     response_memory.clear()
+    autonomy.forget()
     await interaction.response.send_message(get_clear_quote())
 
 
@@ -302,7 +304,7 @@ async def on_message(message):
         # Not addressed to nabemono: in autonomy channels, the decision model
         # may still have it join in once the conversation goes quiet.
         if not message.content.startswith("!"):
-            autonomy.observe(message)
+            autonomy.observe(message, replying_to_bot=_replies_to_nabemono(message))
         return
     
     if message.content.lower().startswith("!"):
@@ -312,9 +314,35 @@ async def on_message(message):
     await _reply(message)
 
 
+def _replies_to_nabemono(message):
+    """Whether message is a Discord reply to one of nabemono's own messages."""
+    reference = getattr(message, "reference", None)
+    resolved = getattr(reference, "resolved", None)
+    return bool(resolved is not None and getattr(resolved, "author", None) == client.user)
+
+
 async def _reply(message, autonomous=False):
-    """Answer message in its channel. autonomous=True is a reply nobody asked for:
-    get_response marks it as such, and it doesn't touch the author's affection."""
+    """Answer message in its channel. autonomous is the kind of unprompted reply:
+    "reply" (someone talked to nabemono without an @-mention) is answered like a
+    mention; "join" (nabemono joined uninvited) gets the restricted prompt and
+    tools and doesn't touch the author's affection."""
+    if not autonomous:
+        # A mention reply skips the autonomy window it falls in.
+        autonomy.mention_reply_started(message.channel.id)
+    try:
+        await _send_reply(message, autonomous)
+    finally:
+        if not autonomous:
+            autonomy.mention_reply_finished(message.channel.id)
+
+    if autonomous and autonomous != "reply":
+        return
+    affection = await affection_classifier(message)
+    if affection is not None:
+        update_affection(message.author.name, affection)
+
+
+async def _send_reply(message, autonomous):
     affection_state = affection_check(get_affection(message.author.name))
     async with message.channel.typing():
         reply_messages, analytics_info = await get_response(
@@ -352,13 +380,6 @@ async def _reply(message, autonomous=False):
                 message,
                 analytics_info,
             )
-    autonomy.note_spoke(message.channel.id)
-
-    if autonomous:
-        return
-    affection = await affection_classifier(message)
-    if affection is not None:
-        update_affection(message.author.name, affection)
 
 
 async def _prepare_wikipedia():

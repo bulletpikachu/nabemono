@@ -1,12 +1,22 @@
-"""Autonomous replies: a Gemini decision model decides when nabemono joins in uninvited.
+"""Autonomous replies: Gemini decision models decide when nabemono speaks unprompted.
 
-In the configured channels, every non-mention message restarts a quiet-window
-timer. Once the channel has been quiet for AUTONOMY_QUIET_SECONDS (or after
-AUTONOMY_MAX_WAIT_SECONDS in a channel that never goes quiet), the recent
-conversation goes to the decision model, which answers with structured JSON:
-whether to respond, how confident it is, why, and which message to answer.
-nabemono replies only above the confidence threshold, outside its cooldown,
-and only if nobody posted while the decision was being made.
+In nabemono's main channel (CHANNEL_ID), two decisions can follow a message that
+doesn't mention nabemono, each with its own confidence:
+
+- the reply check (prompts/autonomy_reply_check.txt): is someone talking
+  directly to nabemono, and does their message warrant a reply? It runs
+  immediately, but only on the AUTONOMY_REPLY_FOLLOWUP_MESSAGES messages after
+  nabemono sends a message in the channel.
+- the join check (prompts/autonomy_decision.txt): should nabemono join a
+  conversation it isn't part of? Every message restarts its quiet-window timer,
+  and it runs once the channel has been quiet for AUTONOMY_QUIET_SECONDS (or
+  after AUTONOMY_MAX_WAIT_SECONDS in a channel that never goes quiet). Skipped
+  when the reply check already replied in this window.
+
+Each decision is structured JSON: whether to respond, how confident it is, why,
+and which message to answer. nabemono replies only above that check's confidence
+threshold, only if nobody posted while it was deciding, and not in a window
+during which it answered an @-mention.
 """
 
 import asyncio
@@ -14,14 +24,60 @@ import json
 import time
 
 from src import gemini, vision
+from src.prompts import load_autonomy_decision, load_autonomy_reply_check
 from src.config import (
-    AUTONOMY_CHANNEL_IDS,
-    AUTONOMY_COOLDOWN_SECONDS,
+    AUTONOMY_LOG,
     AUTONOMY_MAX_WAIT_SECONDS,
     AUTONOMY_MIN_CONFIDENCE,
     AUTONOMY_QUIET_SECONDS,
+    AUTONOMY_REPLY_FOLLOWUP_MESSAGES,
+    AUTONOMY_REPLY_MIN_CONFIDENCE,
+    CHANNEL_ID,
     GEMINI_DECISION_MODEL,
 )
+
+REPLY, JOIN = "reply", "join"
+BUSY_POLL_SECONDS = 0.2
+CHECK_NAMES = {REPLY: "reply check", JOIN: "join check"}
+BOT_NAME = "nabemono"
+
+
+def _min_confidence(kind):
+    return AUTONOMY_REPLY_MIN_CONFIDENCE if kind == REPLY else AUTONOMY_MIN_CONFIDENCE
+
+
+def _load_prompt(kind):
+    return load_autonomy_reply_check() if kind == REPLY else load_autonomy_decision()
+
+# Detailed logging: every observed message and every decision with its
+# confidence. Off by default; on with --log-autonomy or AUTONOMY_LOG=1.
+_verbose = AUTONOMY_LOG
+
+
+def set_verbose(enabled):
+    global _verbose
+    _verbose = bool(enabled)
+
+
+def verbose():
+    return _verbose
+
+
+def _log(text):
+    """Always printed: replies nabemono decided to make, and errors."""
+    print(f"[AUTONOMY]: {text}")
+
+
+def _debug(text):
+    """Printed only in detailed logging mode."""
+    if _verbose:
+        print(f"[AUTONOMY]: {text}")
+
+
+def _preview(text, limit=60):
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
 
 DECISION_SCHEMA = {
     "type": "object",
@@ -34,27 +90,6 @@ DECISION_SCHEMA = {
     "required": ["respond", "confidence", "reason"],
 }
 
-DECISION_PROMPT = """You decide whether nabemono, a reserved, brief Discord user who is also an AI, \
-should join the conversation below on its own. Nobody @-mentioned it.
-
-Say respond=true only when at least one of these clearly holds:
-- someone refers to nabemono by name or plainly talks to it without an @-mention
-- someone asks a question to the room that nobody has answered, and nabemono could genuinely help
-- someone follows up directly on something nabemono said
-
-Say respond=false, the default, when:
-- people are talking among themselves, joking, or making small talk
-- the question was already answered, or is aimed at a specific other person
-- nabemono spoke last, or recently, and nobody engaged with it
-- you are unsure
-
-confidence is how sure you are that a person in nabemono's place would speak up now, from 0 to 1.
-target_message_id is the id of the message nabemono should respond to, usually the latest relevant one.
-reason is one short sentence.
-
-Conversation, oldest first:
-{transcript}"""
-
 
 def _step_text(step):
     content = step.get("content")
@@ -63,8 +98,9 @@ def _step_text(step):
     return content or ""
 
 
-def build_transcript(messages, bot_name="nabemono"):
-    """Recent channel messages as lines, with nabemono's replies under the message they answered."""
+def build_transcript(messages, bot_name=BOT_NAME, replying_to_bot=frozenset()):
+    """Recent channel messages as lines, with nabemono's replies under the message they answered.
+    Messages whose ids are in replying_to_bot are marked as Discord replies to nabemono."""
     lines = []
     for message in messages:
         text = " ".join((message.content or "").split())
@@ -73,7 +109,8 @@ def build_transcript(messages, bot_name="nabemono"):
                 vision.native_placeholder(image, attached=False) if vision.native_mode()
                 else vision.image_placeholder(image)
             )
-        lines.append(f"[{message.id}] {message.author.name}: {text.strip()}")
+        marker = f" (replying to {bot_name})" if message.id in replying_to_bot else ""
+        lines.append(f"[{message.id}] {message.author.name}{marker}: {text.strip()}")
         for step in getattr(message, "steps_dump", None) or []:
             if step.get("type") == "assistant_message" and _step_text(step).strip():
                 lines.append(f"[reply] {bot_name}: {' '.join(_step_text(step).split())}")
@@ -100,10 +137,11 @@ def parse_decision(text):
     }
 
 
-async def decide(messages):
+async def decide(messages, kind=JOIN, replying_to_bot=frozenset()):
+    transcript = build_transcript(messages, replying_to_bot=replying_to_bot)
     reply = await gemini.generate_text(
         GEMINI_DECISION_MODEL,
-        DECISION_PROMPT.replace("{transcript}", build_transcript(messages)),
+        _load_prompt(kind).replace("{transcript}", transcript),
         max_output_tokens=256,
         json_schema=DECISION_SCHEMA,
     )
@@ -112,95 +150,201 @@ async def decide(messages):
 
 class AutonomyManager:
     def __init__(self, memory, respond, *, channel_ids=None, decide_fn=None, clock=time.monotonic):
+        """respond(target, kind) sends the reply; kind is "reply" or "join"."""
         self.memory = memory
         self.respond = respond
-        self.channel_ids = set(AUTONOMY_CHANNEL_IDS if channel_ids is None else channel_ids)
+        # Autonomy runs in nabemono's main channel, CHANNEL_ID.
+        default = {CHANNEL_ID} if CHANNEL_ID else set()
+        self.channel_ids = set(default if channel_ids is None else channel_ids)
         self.decide = decide_fn or decide
         self.clock = clock
         self.paused = False
-        self._timers = {}
-        self._first_pending = {}
-        self._last_spoke = {}
+        self._timers = {}          # channel -> {kind: task}
+        self._first_pending = {}   # channel -> when the current window started
+        self._replying_to_bot = {} # channel -> ids of Discord replies to nabemono
+        # Mention replies: channels with one in progress, and when the last one
+        # started or finished. A window during which nabemono answered a mention
+        # gets no autonomous reply.
+        self._mention_active = set()
+        self._mention_at = {}
+        # channel -> how many more messages get an immediate reply check
+        self._followups_left = {}
         self._busy = set()
 
     def enabled_for(self, channel_id):
         return channel_id in self.channel_ids
 
-    def observe(self, message):
-        """Call for each human, non-mention message. Restarts the channel's quiet-window timer."""
+    def observe(self, message, replying_to_bot=False):
+        """Call for each human, non-mention message. Restarts the join check's quiet-window
+        timer, and right after nabemono spoke, runs the reply check on this message now.
+        replying_to_bot: the message is a Discord reply to one of nabemono's messages."""
         channel_id = message.channel.id
         if self.paused or not self.enabled_for(channel_id):
             return
+        if replying_to_bot:
+            ids = self._replying_to_bot.setdefault(channel_id, [])
+            ids.append(message.id)
+            del ids[:-50]
+        # Soon after nabemono spoke, check each message for a reply right away.
+        followup = self._followups_left.get(channel_id, 0) > 0
+        if followup:
+            self._followups_left[channel_id] -= 1
         now = self.clock()
         first = self._first_pending.setdefault(channel_id, now)
-        delay = max(0.0, min(AUTONOMY_QUIET_SECONDS, first + AUTONOMY_MAX_WAIT_SECONDS - now))
-        timer = self._timers.get(channel_id)
-        if timer is not None and not timer.done():
-            timer.cancel()
-        self._timers[channel_id] = asyncio.create_task(self._wait_then_check(channel_id, delay))
+        self._cancel_timers(channel_id)
+        timers = self._timers.setdefault(channel_id, {})
+        join_delay = max(0.0, min(AUTONOMY_QUIET_SECONDS, first + AUTONOMY_MAX_WAIT_SECONDS - now))
+        timers[JOIN] = asyncio.create_task(self._wait_then_check(channel_id, JOIN, join_delay, first))
+        if followup:
+            timers[REPLY] = asyncio.create_task(self._wait_then_check(channel_id, REPLY, 0.0, first))
+            used = AUTONOMY_REPLY_FOLLOWUP_MESSAGES - self._followups_left[channel_id]
+            when = f"reply check now (follow-up {used}/{AUTONOMY_REPLY_FOLLOWUP_MESSAGES}), "
+        else:
+            when = ""
+        _debug(
+            f"channel {channel_id}: message {message.id} from {message.author.name} "
+            f"{_preview(message.content)!r}; {when}join check in {join_delay:.0f}s if it stays quiet"
+        )
 
-    def note_spoke(self, channel_id):
-        """nabemono just replied here (mention or autonomous): start the cooldown, drop pending checks."""
-        self._last_spoke[channel_id] = self.clock()
+    def _cancel_timers(self, channel_id, keep=None):
+        """Cancel the channel's pending checks (all but keep) and forget them."""
+        for task in self._timers.pop(channel_id, {}).values():
+            if task is not keep and not task.done():
+                task.cancel()
+
+    def _end_window(self, channel_id, keep=None):
+        self._cancel_timers(channel_id, keep=keep)
         self._first_pending.pop(channel_id, None)
-        timer = self._timers.pop(channel_id, None)
-        if timer is not None and not timer.done() and timer is not asyncio.current_task():
-            timer.cancel()
+
+    def mention_reply_started(self, channel_id):
+        """nabemono is answering a mention here: skip the current window."""
+        if not self.enabled_for(channel_id):
+            return
+        self._mention_active.add(channel_id)
+        self._mention_at[channel_id] = self.clock()
+        pending = any(not task.done() for task in self._timers.get(channel_id, {}).values())
+        self._end_window(channel_id)
+        if pending:
+            _debug(f"channel {channel_id}: answering a mention, skipping this window")
+
+    def mention_reply_finished(self, channel_id):
+        if not self.enabled_for(channel_id):
+            return
+        self._mention_active.discard(channel_id)
+        self._mention_at[channel_id] = self.clock()
+        self.note_bot_spoke(channel_id)
+
+    def note_bot_spoke(self, channel_id):
+        """nabemono sent a message here: the next messages get an immediate reply check."""
+        if self.enabled_for(channel_id) and AUTONOMY_REPLY_FOLLOWUP_MESSAGES > 0:
+            self._followups_left[channel_id] = AUTONOMY_REPLY_FOLLOWUP_MESSAGES
+
+    def forget(self):
+        """Short-term memory was cleared: nabemono's messages are gone, so drop the
+        pending follow-up reply checks and the record of replies to nabemono."""
+        for channel_id, timers in self._timers.items():
+            reply = timers.pop(REPLY, None)
+            if reply is not None and not reply.done():
+                reply.cancel()
+        self._followups_left.clear()
+        self._replying_to_bot.clear()
+        _debug("memory cleared: follow-up reply checks dropped")
+
+    def _mention_since(self, channel_id, since):
+        """Whether nabemono is answering, or has answered, a mention since the time since."""
+        if channel_id in self._mention_active:
+            return True
+        last = self._mention_at.get(channel_id)
+        return last is not None and since is not None and last >= since
+
+    def startup_summary(self):
+        if not self.channel_ids:
+            return "no channel set; set CHANNEL_ID to enable autonomous replies"
+        detail = "detailed logging on" if _verbose else "detailed logging off (--log-autonomy)"
+        return f"{self.status()}; {detail}"
 
     def status(self):
         state = "paused" if self.paused else "on"
         channels = ", ".join(str(c) for c in sorted(self.channel_ids)) or "none"
         return f"autonomy {state}; channels: {channels}"
 
-    async def _wait_then_check(self, channel_id, delay):
+    async def _wait_then_check(self, channel_id, kind, delay, window_start):
         try:
             await asyncio.sleep(delay)
+            if kind == REPLY and channel_id in self._busy:
+                # A decision or reply is still running; check this message as soon as it
+                # finishes rather than dropping it. A newer message cancels this wait.
+                _debug(f"channel {channel_id}: reply check: busy, checking once it's free")
+                while channel_id in self._busy:
+                    await asyncio.sleep(BUSY_POLL_SECONDS)
         except asyncio.CancelledError:
             return
-        self._first_pending.pop(channel_id, None)
-        await self.check(channel_id)
+        if kind == JOIN:
+            # The join check closes the window; the reply check leaves it open for the join check.
+            self._timers.pop(channel_id, None)
+            self._first_pending.pop(channel_id, None)
+        await self.check(channel_id, window_start, kind=kind)
 
-    async def check(self, channel_id):
+    async def check(self, channel_id, window_start=None, kind=JOIN):
+        name = CHECK_NAMES[kind]
         if self.paused or channel_id in self._busy:
             return
-        last = self._last_spoke.get(channel_id)
-        if last is not None and self.clock() - last < AUTONOMY_COOLDOWN_SECONDS:
-            print(f"[AUTONOMY]: channel {channel_id} in cooldown, skipping")
+        started = self.clock()
+        if self._mention_since(channel_id, window_start):
+            _debug(f"channel {channel_id}: {name}: nabemono answered a mention during this window, skipping")
             return
         messages = self.memory.get_messages(channel_id)
         if not messages:
             return
         latest_id = messages[-1].id
+        _debug(
+            f"channel {channel_id}: {name}: deciding over {len(messages)} messages "
+            f"({messages[0].id} … {latest_id})"
+        )
+        replying_to_bot = frozenset(self._replying_to_bot.get(channel_id, []))
         self._busy.add(channel_id)
         try:
             try:
-                decision = await self.decide(messages)
+                decision = await self.decide(messages, kind, replying_to_bot)
             except Exception as error:
-                print(f"[AUTONOMY ERROR]: {type(error).__name__}: {error}")
+                print(f"[AUTONOMY ERROR]: {name}: {type(error).__name__}: {error}")
                 return
             if decision is None:
-                print(f"[AUTONOMY]: channel {channel_id} decision unreadable, staying quiet")
+                _debug(f"channel {channel_id}: {name}: decision unreadable, staying quiet")
                 return
-            act = decision["respond"] and decision["confidence"] >= AUTONOMY_MIN_CONFIDENCE
-            print(
-                f"[AUTONOMY]: channel {channel_id} respond={decision['respond']} "
-                f"confidence={decision['confidence']:.2f} act={act} reason={decision['reason']!r}"
+            threshold = _min_confidence(kind)
+            act = decision["respond"] and decision["confidence"] >= threshold
+            _debug(
+                f"channel {channel_id}: {name}: confidence {decision['confidence']:.2f} "
+                f"(threshold {threshold:.2f}) respond={decision['respond']} -> "
+                f"{'reply' if act else 'stay quiet'}; target={decision['target_message_id'] or 'latest'}; "
+                f"reason={decision['reason']!r}"
             )
             if not act:
                 return
+            if self._mention_since(channel_id, started):
+                _debug(f"channel {channel_id}: {name}: nabemono answered a mention while deciding, skipping")
+                return
             current = self.memory.get_messages(channel_id)
             if not current or current[-1].id != latest_id:
-                # Someone posted while deciding; their message restarts the timer.
-                print(f"[AUTONOMY]: channel {channel_id} moved on while deciding, skipping")
+                # Someone posted while deciding; their message restarts the timers.
+                _debug(f"channel {channel_id}: {name}: moved on while deciding, skipping")
                 return
             target = next(
                 (m for m in current if str(m.id) == decision["target_message_id"]), current[-1]
             )
-            self.note_spoke(channel_id)
+            if kind == REPLY:
+                # Answered as a direct reply: this window's join check has nothing left to do.
+                self._end_window(channel_id, keep=asyncio.current_task())
+            _log(
+                f"channel {channel_id}: {name}: replying to message {target.id} from {target.author.name} "
+                f"(confidence {decision['confidence']:.2f}): {decision['reason']}"
+            )
             try:
-                await self.respond(target)
+                await self.respond(target, kind)
+                self.note_bot_spoke(channel_id)
             except Exception as error:
                 # This runs in a background timer task; log instead of losing the error.
-                print(f"[AUTONOMY ERROR]: reply failed: {type(error).__name__}: {error}")
+                print(f"[AUTONOMY ERROR]: {name}: reply failed: {type(error).__name__}: {error}")
         finally:
             self._busy.discard(channel_id)

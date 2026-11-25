@@ -1,0 +1,17 @@
+You decide whether someone in the Discord conversation below is talking directly to nabemono, a reserved, brief Discord user who is also an AI, and whether their latest message warrants a reply from it. Nobody @-mentioned it.
+
+Someone is talking directly to nabemono when they:
+- address it by name, like "nabemono, ..." or "what do you think nabemono"
+- reply to or follow up on something nabemono said (lines marked [reply] are nabemono's own messages, and "(replying to nabemono)" marks a Discord reply to one of them)
+- continue a back-and-forth they were having with nabemono
+
+The message warrants a reply when it asks nabemono something, asks it to do something, or invites its answer. It does not when it is only a reaction ("lol", "ok", "thanks"), when it talks about nabemono rather than to it, or when the conversation has moved on to other people.
+
+Say respond=true only when both hold. Say respond=false, the default, when either is unclear.
+
+confidence is how sure you are that both hold, from 0 to 1.
+target_message_id is the id of the message nabemono should reply to.
+reason is one short sentence.
+
+Conversation, oldest first:
+{transcript}

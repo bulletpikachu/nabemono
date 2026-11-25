@@ -135,5 +135,54 @@ class DescribeModeUnchangedTests(unittest.TestCase):
         self.assertEqual("bushima: hi\n[img5: a dog]", messages[0]["content"])
 
 
+
+class LogRedactionTests(unittest.IsolatedAsyncioTestCase):
+    def test_image_blocks_are_replaced_in_the_logged_copy(self):
+        data = base64.b64encode(b"x" * 4096).decode()
+        history = [{"type": "user_input", "content": [
+            {"type": "text", "text": "bushima: look"},
+            {"type": "image", "data": data, "mime_type": "image/png"},
+        ]}]
+
+        logged = prompts.loggable(history)
+
+        self.assertEqual("<image/png image, 4 KB, omitted from log>", logged[0]["content"][1]["data"])
+        self.assertEqual("bushima: look", logged[0]["content"][0]["text"])
+        self.assertEqual(data, history[0]["content"][1]["data"])  # the real history is untouched
+
+    def test_data_urls_are_replaced(self):
+        url = "data:image/jpeg;base64," + base64.b64encode(b"y" * 2048).decode()
+
+        logged = prompts.loggable({"type": "image_url", "image_url": {"url": url}})
+
+        self.assertEqual("<image/jpeg image, 2 KB, omitted from log>", logged["image_url"]["url"])
+
+    async def test_build_prompt_logs_no_image_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "big.png"
+            path.write_bytes(b"z" * 50_000)
+            image = StoredImage(attachment_id=1, filename="big.png", content_type="image/png",
+                                size=50_000, cache_path=path)
+            image.image_id = "img1"
+            message = StoredMessage(
+                id=1, attachments=[], author=SimpleNamespace(id=1, name="bushima"),
+                channel=SimpleNamespace(id=10), content="look",
+                created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), mentions=[], images=[image],
+            )
+            memory = SimpleNamespace(get_messages=lambda *args: [message])
+            with (
+                patch.object(vision, "RESPONSE_IMAGE_MODE", "native"),
+                patch("src.prompts.load_system_prompt", return_value="{affection} {time}"),
+                patch("src.prompts.load_affection", return_value="neutral"),
+                patch("builtins.print") as printer,
+            ):
+                _, turns = await build_prompt(message, memory=memory)
+
+        logged = " ".join(str(call.args[0]) for call in printer.call_args_list)
+        self.assertIn("omitted from log", logged)
+        self.assertNotIn(base64.b64encode(b"z" * 300).decode()[:100], logged)
+        self.assertEqual("image", turns[0]["content"][1]["type"])  # the request still carries it
+
+
 if __name__ == "__main__":
     unittest.main()

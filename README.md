@@ -68,26 +68,46 @@ events on disconnect.
 
 ## Autonomous replies
 
-In the channels listed in `AUTONOMY_CHANNEL_IDS`, nabemono can join a
-conversation without being mentioned. Each message that doesn't mention it
-restarts a quiet-window timer. Once the channel has been quiet for
-`AUTONOMY_QUIET_SECONDS` (15 by default), or after `AUTONOMY_MAX_WAIT_SECONDS`
-in a channel that never goes quiet, the last 10 messages go to a Gemini model
-(`GEMINI_DECISION_MODEL`), which returns structured JSON: whether to respond,
-a confidence, a one-line reason, and the message to answer. The model is told
-to stay quiet by default and to speak up only when nabemono is named, a
-question to the room goes unanswered, or someone follows up on what it said.
+In nabemono's main channel (`CHANNEL_ID`), nabemono can speak without being
+@-mentioned. Two Gemini decisions (`GEMINI_DECISION_MODEL`) can follow a message
+that doesn't mention it, each with its own confidence. Each returns structured
+JSON: whether to respond, a confidence, a one-line reason, and the message to
+answer. Both are told to stay quiet by default.
 
-nabemono replies only when the decision says yes with at least
-`AUTONOMY_MIN_CONFIDENCE`, no message arrived while it was deciding, and it
-hasn't spoken in that channel within `AUTONOMY_COOLDOWN_SECONDS` (any reply,
-mentioned or not, starts the cooldown). Bot messages, messages starting with
-`!`, and messages that mention nabemono never trigger a decision; mentions are
-answered as usual. An autonomous reply is told it wasn't addressed, can use
-only `AUTONOMY_ALLOWED_TOOLS` (search, Wikipedia, persona facts, channel history
-and image questions by default), and doesn't change anyone's affection score.
-Every decision is logged as an `[AUTONOMY]` line. The owner can run
+- **Reply check** (`prompts/autonomy_reply_check.txt`): is someone talking
+  directly to nabemono (naming it, following up on what it said, or using
+  Discord's reply on one of its messages), and does the message warrant a
+  reply? It runs only on the `AUTONOMY_REPLY_FOLLOWUP_MESSAGES` messages (10 by
+  default) after nabemono sends any message in the channel, on each one right
+  away; if a decision or reply is still running, that message is checked as
+  soon as it finishes. A yes needs `AUTONOMY_REPLY_MIN_CONFIDENCE`, and the
+  reply is handled like a mention: all tools, the usual affection update, and a
+  note that the person spoke to nabemono without an @-mention
+  (`prompts/autonomy_reply_note.txt`). It ends the window.
+- **Join check** (`prompts/autonomy_decision.txt`), after
+  `AUTONOMY_QUIET_SECONDS` of quiet (15 by default): should nabemono join a
+  conversation it isn't part of, for example an unanswered question to the
+  room? A yes needs `AUTONOMY_MIN_CONFIDENCE`. The reply is told it wasn't
+  addressed (`prompts/autonomy_note.txt`), can use only `AUTONOMY_ALLOWED_TOOLS`
+  (search, Wikipedia, persona facts, channel history and image questions by
+  default), and doesn't change anyone's affection score.
+
+Every message restarts the join check's timer; a channel that never goes
+quiet is still checked after `AUTONOMY_MAX_WAIT_SECONDS`. Neither check replies if a message arrived while
+it was deciding, or if nabemono answered an @-mention in that channel during
+the window (a mention reply that starts, runs, or finishes during the window, or
+while a decision is being made, skips it). There is no cooldown between
+autonomous replies. Bot messages, messages starting with `!`, and messages that
+mention nabemono never trigger a decision; mentions are answered as usual.
+Replies nabemono decides to make are logged as `[AUTONOMY]` lines. Run
+`python main.py --log-autonomy` (or set `AUTONOMY_LOG=1`, for Docker) to also
+log every message that restarts the timer and every decision with its
+confidence, the threshold, the chosen message and the reason. The owner can run
 `/autonomy pause`, `/autonomy resume`, or `/autonomy status`.
+
+In the prompt files, `{transcript}` is replaced with the recent messages and
+`{user}` with the author being answered. They are read on each use, so edits
+take effect without a restart.
 
 ## Persona dashboard on Synology
 

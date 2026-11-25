@@ -24,6 +24,18 @@ def load_affection_classifier():
 def load_affection(affection):
     return load_prompt_file(AFFECTIONS_PATH / f"{affection}.txt")
 
+def load_autonomy_decision():
+    return load_prompt_file(PROMPTS_PATH / "autonomy_decision.txt")
+
+def load_autonomy_note():
+    return load_prompt_file(PROMPTS_PATH / "autonomy_note.txt")
+
+def load_autonomy_reply_check():
+    return load_prompt_file(PROMPTS_PATH / "autonomy_reply_check.txt")
+
+def load_autonomy_reply_note():
+    return load_prompt_file(PROMPTS_PATH / "autonomy_reply_note.txt")
+
 
 def clean_content(message):
     content = message.content
@@ -35,11 +47,23 @@ def clean_content(message):
     return content
 
 
-AUTONOMY_NOTE = (
-    "\n\nNobody mentioned you this time. You chose to join the conversation on your own, "
-    "replying to {user}'s message. Speak up the way a person would when chiming in: briefly, "
-    "naturally, and without saying you were asked or explaining why you joined."
-)
+def _omitted(size_chars, mime_type=None):
+    kb = size_chars * 3 // 4 // 1024  # base64 is 4 characters per 3 bytes
+    return f"<{mime_type + ' ' if mime_type else ''}image, {kb} KB, omitted from log>"
+
+
+def loggable(value):
+    """A copy of value safe to print: image data is replaced with a short placeholder."""
+    if isinstance(value, dict):
+        if value.get("type") == "image" and isinstance(value.get("data"), str):
+            return {**value, "data": _omitted(len(value["data"]), value.get("mime_type"))}
+        return {key: loggable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [loggable(item) for item in value]
+    if isinstance(value, str) and value.startswith("data:") and ";base64," in value[:100]:
+        mime_type = value[5:value.index(";")]
+        return _omitted(len(value) - value.index(",") - 1, mime_type)
+    return value
 
 
 async def build_prompt(
@@ -93,11 +117,13 @@ async def build_prompt(
         .replace("{time}", time_pacific)
     )
     if autonomous:
-        prompt += AUTONOMY_NOTE.replace("{user}", message.author.name)
+        # "reply": someone talked to nabemono without an @-mention; "join" (or True): it joined uninvited.
+        note = load_autonomy_reply_note() if autonomous == "reply" else load_autonomy_note()
+        prompt += "\n\n" + note.strip().replace("{user}", message.author.name)
 
     # RETURN
     print(f"[PROMPT]: {prompt}")
-    print(f"[CHAT HISTORY]: {chat_history}")
+    print(f"[CHAT HISTORY]: {loggable(chat_history)}")
     return prompt, chat_history
 
 

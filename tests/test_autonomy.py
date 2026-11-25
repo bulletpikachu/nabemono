@@ -34,8 +34,8 @@ class AutonomyTimingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.patches = [
             patch.object(autonomy, "AUTONOMY_QUIET_SECONDS", 0.05),
+            patch.object(autonomy, "AUTONOMY_REPLY_MIN_CONFIDENCE", 0.7),
             patch.object(autonomy, "AUTONOMY_MAX_WAIT_SECONDS", 10),
-            patch.object(autonomy, "AUTONOMY_COOLDOWN_SECONDS", 60),
             patch.object(autonomy, "AUTONOMY_MIN_CONFIDENCE", 0.7),
             patch("builtins.print"),
         ]
@@ -63,7 +63,7 @@ class AutonomyTimingTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
 
         self.decide.assert_awaited_once()
-        self.respond.assert_awaited_once_with(self.memory.messages[0])
+        self.respond.assert_awaited_once_with(self.memory.messages[0], "join")
 
     async def test_other_channels_are_ignored(self):
         self.manager.observe(msg(2, "bob", "hi", channel_id=99))
@@ -85,7 +85,7 @@ class AutonomyTimingTests(unittest.IsolatedAsyncioTestCase):
 
         await self.manager.check(10)
 
-        self.respond.assert_awaited_once_with(self.memory.messages[-1])
+        self.respond.assert_awaited_once_with(self.memory.messages[-1], "join")
 
     async def test_named_target_is_answered(self):
         self.memory.messages.append(msg(2, "bob", "lol"))
@@ -93,10 +93,10 @@ class AutonomyTimingTests(unittest.IsolatedAsyncioTestCase):
 
         await self.manager.check(10)
 
-        self.respond.assert_awaited_once_with(self.memory.messages[0])
+        self.respond.assert_awaited_once_with(self.memory.messages[0], "join")
 
     async def test_skips_if_someone_posts_while_deciding(self):
-        async def slow_decide(messages):
+        async def slow_decide(messages, kind=None, replying_to_bot=None):
             self.memory.messages.append(msg(3, "carol", "nvm found one"))
             return yes("1")
 
@@ -106,20 +106,53 @@ class AutonomyTimingTests(unittest.IsolatedAsyncioTestCase):
 
         self.respond.assert_not_awaited()
 
-    async def test_cooldown_after_nabemono_spoke(self):
-        self.manager.note_spoke(10)
-
-        await self.manager.check(10)
-
-        self.decide.assert_not_awaited()
-
-    async def test_reply_cancels_pending_check(self):
+    async def test_mention_reply_cancels_the_pending_window(self):
         self.manager.observe(self.memory.messages[0])
-        self.manager.note_spoke(10)
+        self.manager.mention_reply_started(10)
 
         await self.settle()
 
         self.decide.assert_not_awaited()
+
+    async def test_messages_during_a_mention_reply_get_no_window(self):
+        self.manager.mention_reply_started(10)
+        self.manager.observe(self.memory.messages[0])
+        await asyncio.sleep(0.01)
+        self.manager.mention_reply_finished(10)
+
+        await self.settle()
+
+        self.decide.assert_not_awaited()
+
+    async def test_mention_reply_while_deciding_skips_the_reply(self):
+        async def decide_while_mentioned(messages, kind=None, replying_to_bot=None):
+            self.manager.mention_reply_started(10)
+            self.manager.mention_reply_finished(10)
+            return yes("1")
+
+        self.manager.decide = decide_while_mentioned
+
+        await self.manager.check(10)
+
+        self.respond.assert_not_awaited()
+
+    async def test_next_window_after_a_mention_reply_works(self):
+        self.manager.mention_reply_started(10)
+        self.manager.mention_reply_finished(10)
+        await asyncio.sleep(0.01)
+        self.manager.observe(self.memory.messages[0])
+
+        await self.settle()
+
+        self.respond.assert_awaited_once()
+
+    async def test_mentions_in_other_channels_do_not_matter(self):
+        self.manager.observe(self.memory.messages[0])
+        self.manager.mention_reply_started(99)
+
+        await self.settle()
+
+        self.respond.assert_awaited_once()
 
     async def test_paused_does_nothing(self):
         self.manager.paused = True
@@ -163,12 +196,253 @@ class AutonomyTimingTests(unittest.IsolatedAsyncioTestCase):
 
         self.respond.assert_awaited_once()
 
-    async def test_autonomous_reply_starts_cooldown(self):
+    async def test_no_cooldown_between_autonomous_replies(self):
         await self.manager.check(10)
         await self.manager.check(10)
 
-        self.assertEqual(1, self.decide.await_count)
-        self.respond.assert_awaited_once()
+        self.assertEqual(2, self.decide.await_count)
+        self.assertEqual(2, self.respond.await_count)
+
+
+class ReplyCheckTests(unittest.IsolatedAsyncioTestCase):
+    """The quicker check: someone talking to nabemono without an @-mention."""
+
+    async def asyncSetUp(self):
+        self.patches = [
+            patch.object(autonomy, "AUTONOMY_QUIET_SECONDS", 0.15),
+            patch.object(autonomy, "AUTONOMY_REPLY_FOLLOWUP_MESSAGES", 10),
+            patch.object(autonomy, "AUTONOMY_MAX_WAIT_SECONDS", 10),
+            patch.object(autonomy, "AUTONOMY_REPLY_MIN_CONFIDENCE", 0.8),
+            patch.object(autonomy, "AUTONOMY_MIN_CONFIDENCE", 0.7),
+            patch("builtins.print"),
+        ]
+        for p in self.patches:
+            p.start()
+        reply_step = {"type": "assistant_message", "content": [{"type": "text", "text": "try ichiran"}]}
+        self.in_conversation = [
+            msg(1, "alice", "@nabemono ramen?", steps_dump=[reply_step]),
+            msg(2, "alice", "where is it though"),
+        ]
+        self.respond = AsyncMock()
+        self.calls = []
+
+    async def asyncTearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+
+    def manager(self, messages, decisions):
+        async def decide(messages_, kind, replying_to_bot):
+            self.calls.append((kind, replying_to_bot))
+            return decisions[kind]
+        self.memory = FakeMemory(messages)
+        manager = AutonomyManager(self.memory, self.respond, channel_ids={10}, decide_fn=decide)
+        manager.note_bot_spoke(10)  # the reply check only runs after nabemono speaks
+        return manager
+
+    async def test_reply_check_answers_first_and_ends_the_window(self):
+        manager = self.manager(self.in_conversation, {"reply": yes("2", 0.9), "join": yes("2", 0.9)})
+
+        manager.observe(self.in_conversation[1])
+        await asyncio.sleep(0.3)
+
+        self.assertEqual(["reply"], [kind for kind, _ in self.calls])
+        self.respond.assert_awaited_once_with(self.in_conversation[1], "reply")
+
+    async def test_join_check_still_runs_when_reply_check_says_no(self):
+        no = {"respond": False, "confidence": 0.9, "reason": "just a reaction", "target_message_id": ""}
+        manager = self.manager(self.in_conversation, {"reply": no, "join": yes("2", 0.9)})
+
+        manager.observe(self.in_conversation[1])
+        await asyncio.sleep(0.3)
+
+        self.assertEqual(["reply", "join"], [kind for kind, _ in self.calls])
+        self.respond.assert_awaited_once_with(self.in_conversation[1], "join")
+
+    async def test_reply_check_has_its_own_threshold(self):
+        manager = self.manager(self.in_conversation, {"reply": yes("2", 0.75), "join": yes("2", 0.1)})
+
+        manager.observe(self.in_conversation[1])
+        await asyncio.sleep(0.3)
+
+        self.respond.assert_not_awaited()
+
+    async def test_reply_check_asks_gemini_on_every_follow_up(self):
+        strangers = [msg(1, "alice", "anyone know a good ramen place?")]
+        quiet = {"respond": False, "confidence": 0.1, "reason": "", "target_message_id": ""}
+        manager = self.manager(strangers, {"reply": quiet, "join": quiet})
+
+        manager.observe(strangers[0])
+        await asyncio.sleep(0.3)
+
+        self.assertEqual(["reply", "join"], [kind for kind, _ in self.calls])
+
+    async def test_no_reply_check_until_nabemono_speaks(self):
+        quiet = {"respond": False, "confidence": 0.1, "reason": "", "target_message_id": ""}
+        self.memory = FakeMemory(self.in_conversation)
+
+        async def decide(messages_, kind, replying_to_bot):
+            self.calls.append((kind, replying_to_bot))
+            return quiet
+
+        manager = AutonomyManager(self.memory, self.respond, channel_ids={10}, decide_fn=decide)
+        manager.observe(self.in_conversation[1])
+        await asyncio.sleep(0.3)
+
+        self.assertEqual(["join"], [kind for kind, _ in self.calls])
+
+    async def test_naming_nabemono_brings_in_the_reply_check(self):
+        named = [msg(1, "alice", "what does Nabemono think about ramen")]
+        manager = self.manager(named, {"reply": yes("1", 0.9), "join": yes("1")})
+
+        manager.observe(named[0])
+        await asyncio.sleep(0.3)
+
+        self.respond.assert_awaited_once_with(named[0], "reply")
+
+    async def test_discord_reply_to_nabemono_is_marked_for_the_check(self):
+        replied = [msg(7, "alice", "and the second place?")]
+        manager = self.manager(replied, {"reply": yes("7", 0.9), "join": yes("7")})
+
+        manager.observe(replied[0], replying_to_bot=True)
+        await asyncio.sleep(0.3)
+
+        kind, replying_to_bot = self.calls[0]
+        self.assertEqual(("reply", frozenset({7})), (kind, replying_to_bot))
+        self.respond.assert_awaited_once_with(replied[0], "reply")
+
+    async def test_mention_reply_cancels_both_checks(self):
+        manager = self.manager(self.in_conversation, {"reply": yes("2", 0.9), "join": yes("2", 0.9)})
+
+        manager.observe(self.in_conversation[1])
+        manager.mention_reply_started(10)
+        manager.mention_reply_finished(10)
+        await asyncio.sleep(0.3)
+
+        self.assertEqual([], self.calls)
+
+
+class FollowUpTests(unittest.IsolatedAsyncioTestCase):
+    """After nabemono speaks, the next messages get the reply check right away."""
+
+    async def asyncSetUp(self):
+        self.patches = [
+            patch.object(autonomy, "AUTONOMY_QUIET_SECONDS", 10),
+            patch.object(autonomy, "AUTONOMY_MAX_WAIT_SECONDS", 100),
+            patch.object(autonomy, "AUTONOMY_REPLY_MIN_CONFIDENCE", 0.7),
+            patch.object(autonomy, "AUTONOMY_REPLY_FOLLOWUP_MESSAGES", 3),
+            patch("builtins.print"),
+        ]
+        for p in self.patches:
+            p.start()
+        self.memory = FakeMemory([])
+        self.messages = self.memory.messages
+        self.respond = AsyncMock()
+        self.kinds = []
+        self.decision = {"respond": False, "confidence": 0.1, "reason": "", "target_message_id": ""}
+
+        async def decide(messages, kind, replying_to_bot):
+            self.kinds.append(kind)
+            return self.decision
+
+        self.manager = AutonomyManager(self.memory, self.respond, channel_ids={10}, decide_fn=decide)
+
+    async def asyncTearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+
+    async def post(self, id, text="and?"):
+        message = msg(id, "alice", text)
+        self.messages.append(message)
+        self.manager.observe(message)
+        await asyncio.sleep(0.02)
+        return message
+
+    async def test_messages_after_a_mention_reply_are_checked_right_away(self):
+        self.manager.mention_reply_started(10)
+        self.manager.mention_reply_finished(10)
+        self.decision = yes("1", 0.9)
+
+        message = await self.post(1, "wait, which one?")
+
+        self.assertEqual(["reply"], self.kinds)
+        self.respond.assert_awaited_once_with(message, "reply")
+
+    async def test_only_the_next_n_messages_are_immediate(self):
+        self.manager.note_bot_spoke(10)
+
+        for id in range(1, 5):
+            await self.post(id)
+
+        # 3 follow-ups get the reply check; the 4th gets none.
+        self.assertEqual(["reply"] * 3, self.kinds)
+
+    async def test_each_autonomous_reply_resets_the_count(self):
+        self.manager.note_bot_spoke(10)
+        await self.post(1)
+        await self.post(2)
+        self.decision = yes("3", 0.9)
+        await self.post(3)  # last follow-up; nabemono replies, so the count starts over
+        self.decision = {"respond": False, "confidence": 0.1, "reason": "", "target_message_id": ""}
+
+        await self.post(4)
+
+        self.assertEqual(["reply"] * 4, self.kinds)
+
+    async def test_without_nabemono_speaking_messages_wait_for_quiet(self):
+        await self.post(1)
+
+        self.assertEqual([], self.kinds)
+
+    async def test_busy_channel_checks_as_soon_as_it_is_free(self):
+        self.manager.note_bot_spoke(10)
+        self.manager._busy.add(10)
+
+        with patch.object(autonomy, "BUSY_POLL_SECONDS", 0.01):
+            await self.post(1)
+            self.assertEqual([], self.kinds)
+            self.manager._busy.discard(10)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(["reply"], self.kinds)
+
+    async def test_after_the_follow_ups_only_the_join_check_runs(self):
+        with patch.object(autonomy, "AUTONOMY_QUIET_SECONDS", 0.05):
+            self.manager.note_bot_spoke(10)
+            for id in range(1, 5):
+                await self.post(id)
+            self.kinds.clear()
+            await self.post(5)
+            await asyncio.sleep(0.1)
+
+        self.assertEqual(["join"], self.kinds)
+
+    async def test_clearing_memory_ends_the_follow_ups(self):
+        self.manager.note_bot_spoke(10)
+        await self.post(1)
+        self.kinds.clear()
+
+        self.manager.forget()
+        await self.post(2)
+
+        self.assertEqual([], self.kinds)
+
+    async def test_clearing_memory_cancels_a_pending_reply_check(self):
+        self.manager.note_bot_spoke(10)
+        self.manager._busy.add(10)
+        with patch.object(autonomy, "BUSY_POLL_SECONDS", 0.01):
+            await self.post(1)
+            self.manager.forget()
+            self.manager._busy.discard(10)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual([], self.kinds)
+
+    async def test_zero_turns_follow_ups_off(self):
+        with patch.object(autonomy, "AUTONOMY_REPLY_FOLLOWUP_MESSAGES", 0):
+            self.manager.note_bot_spoke(10)
+            await self.post(1)
+
+        self.assertEqual([], self.kinds)
 
 
 class DecisionTests(unittest.IsolatedAsyncioTestCase):
@@ -194,6 +468,40 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             "[1] alice: hey nabemono what's up\n[reply] nabemono: not much\n[2] bob: cool", transcript)
+
+    def test_prompts_live_in_the_prompts_folder(self):
+        decision = prompts.load_autonomy_decision()
+        note = prompts.load_autonomy_note()
+
+        self.assertIn("{transcript}", decision)
+        self.assertIn("respond=false, the default", decision)
+        self.assertIn("{user}", note)
+        self.assertTrue(note.startswith("Nobody mentioned you this time"))
+
+    async def test_decision_prompt_is_read_from_disk_each_time(self):
+        with (
+            patch("src.autonomy.load_autonomy_decision", return_value="CUSTOM RULES\n{transcript}"),
+            patch("src.gemini.generate_text", new=AsyncMock(return_value='{"respond": false, "confidence": 0}')) as generate,
+        ):
+            await autonomy.decide([msg(1, "alice", "lol")])
+
+        self.assertEqual("CUSTOM RULES\n[1] alice: lol", generate.await_args.args[1])
+
+    async def test_each_check_uses_its_own_prompt_file(self):
+        generate = AsyncMock(return_value='{"respond": false, "confidence": 0}')
+        with patch("src.gemini.generate_text", new=generate):
+            await autonomy.decide([msg(1, "alice", "hey")], "reply")
+            await autonomy.decide([msg(1, "alice", "hey")], "join")
+
+        reply_prompt, join_prompt = (call.args[1] for call in generate.await_args_list)
+        self.assertIn("talking directly to nabemono", reply_prompt)
+        self.assertIn("handled by a separate check", join_prompt)
+
+    def test_transcript_marks_discord_replies_to_nabemono(self):
+        with patch.object(vision, "RESPONSE_IMAGE_MODE", "describe"):
+            transcript = build_transcript([msg(3, "bob", "yeah?")], replying_to_bot={3})
+
+        self.assertEqual("[3] bob (replying to nabemono): yeah?", transcript)
 
     async def test_decide_asks_gemini_for_structured_json(self):
         reply = json.dumps({"respond": False, "confidence": 0.1, "reason": "small talk"})
@@ -232,13 +540,30 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
             output, analytics = await get_response(msg(1, "alice", "ramen?"), autonomous=True)
 
         self.assertEqual(["try ichiran"], output)
-        self.assertTrue(analytics["autonomous"])
+        self.assertEqual("join", analytics["autonomous"])
         system = request.await_args_list[0].args[0]
         self.assertIn("Nobody mentioned you this time", system)
         self.assertIn("alice's message", system)
         self.assertEqual({"web_search"}, request.await_args_list[0].kwargs["allowed_tools"])
         execute.assert_not_awaited()
         self.assertIn("isn't available", analytics["tool_results"][0]["result"])
+
+    async def test_reply_mode_keeps_all_tools_and_uses_reply_note(self):
+        done = {"choices": [{"message": {"role": "assistant", "content": "sure."}}], "usage": {}}
+        request = AsyncMock(return_value=done)
+        with (
+            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}"),
+            patch("src.prompts.load_affection", return_value="neutral"),
+            patch("src.response._request_completion", new=request),
+            patch("builtins.print"),
+        ):
+            _, analytics = await get_response(msg(1, "alice", "nabemono remind me"), autonomous="reply")
+
+        self.assertEqual("reply", analytics["autonomous"])
+        system = request.await_args.args[0]
+        self.assertIn("talking to you without @-mentioning you", system)
+        self.assertNotIn("Nobody mentioned you this time", system)
+        self.assertIsNone(request.await_args.kwargs["allowed_tools"])
 
     async def test_normal_reply_is_unrestricted_and_unmarked(self):
         done = {"choices": [{"message": {"role": "assistant", "content": "hi."}}], "usage": {}}
@@ -251,9 +576,10 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         ):
             await get_response(msg(1, "alice", "hi"))
 
-        self.assertNotIn(prompts.AUTONOMY_NOTE.strip()[:20], request.await_args.args[0])
+        self.assertNotIn(prompts.load_autonomy_note().strip()[:20], request.await_args.args[0])
         self.assertIsNone(request.await_args.kwargs["allowed_tools"])
 
 
 if __name__ == "__main__":
     unittest.main()
+
