@@ -52,7 +52,7 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
         turns = message_to_turn(self.message(1, [self.image("img1")]), attach_ids={"img1"})
 
         content = turns[0]["content"]
-        self.assertEqual("bushima: look\n[img1: image attached]", content[0]["text"])
+        self.assertEqual("[Dec 31, 4:00 PM] bushima: look\n[img1: image attached]", content[0]["text"])
         self.assertEqual({"type": "image", "data": base64.b64encode(b"png-bytes").decode(),
                           "mime_type": "image/png"}, content[1])
 
@@ -97,7 +97,7 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
         messages = _history_to_messages(turns)
 
         self.assertEqual([
-            {"type": "text", "text": "bushima: look\n[img1: image attached]"},
+            {"type": "text", "text": "[Dec 31, 4:00 PM] bushima: look\n[img1: image attached]"},
             {"type": "image_url", "image_url": {
                 "url": "data:image/png;base64," + base64.b64encode(b"png-bytes").decode()}},
         ], messages[0]["content"])
@@ -111,7 +111,7 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
     def test_text_only_turn_stays_a_string(self):
         messages = _history_to_messages(message_to_turn(self.message(1, []), attach_ids=set()))
 
-        self.assertEqual("bushima: look", messages[0]["content"])
+        self.assertEqual("[Dec 31, 4:00 PM] bushima: look", messages[0]["content"])
 
 
 class DescribeModeUnchangedTests(unittest.TestCase):
@@ -140,14 +140,14 @@ class LogRedactionTests(unittest.IsolatedAsyncioTestCase):
     def test_image_blocks_are_replaced_in_the_logged_copy(self):
         data = base64.b64encode(b"x" * 4096).decode()
         history = [{"type": "user_input", "content": [
-            {"type": "text", "text": "bushima: look"},
+            {"type": "text", "text": "[Dec 31, 4:00 PM] bushima: look"},
             {"type": "image", "data": data, "mime_type": "image/png"},
         ]}]
 
         logged = prompts.loggable(history)
 
         self.assertEqual("<image/png image, 4 KB, omitted from log>", logged[0]["content"][1]["data"])
-        self.assertEqual("bushima: look", logged[0]["content"][0]["text"])
+        self.assertEqual("[Dec 31, 4:00 PM] bushima: look", logged[0]["content"][0]["text"])
         self.assertEqual(data, history[0]["content"][1]["data"])  # the real history is untouched
 
     def test_data_urls_are_replaced(self):

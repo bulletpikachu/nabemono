@@ -5,6 +5,7 @@ from src.config import (
     CHANNEL_IDS,
     OWNER_ID,
     PERSONA_DASHBOARD_PASSWORD,
+    RESPONSE_HISTORY_MESSAGES,
     TOKEN,
     WEB_BASE_URL,
     WEB_HOST,
@@ -54,7 +55,7 @@ class NabemonoBot(commands.Bot):
 client = NabemonoBot()
 register_canvas_commands(client)
 
-response_memory = MemoryManager(max_messages=10, describe_images=True)
+response_memory = MemoryManager(max_messages=RESPONSE_HISTORY_MESSAGES, describe_images=True)
 autonomy = AutonomyManager(response_memory, respond=lambda target, kind: _reply(target, autonomous=kind))
 analytics_store = ResponseAnalyticsStore()
 

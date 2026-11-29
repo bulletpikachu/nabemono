@@ -3,7 +3,15 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from src.prompts import build_prompt, message_to_turn
+from src.prompts import (
+    build_prompt,
+    format_current_time,
+    message_to_turn,
+    render_template,
+    reply_context_text,
+    speaker_label,
+    trim_tool_result,
+)
 from src.short_term_memory import StoredImage, StoredMessage
 
 
@@ -44,7 +52,7 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(
             [{
                 "type": "text",
-                "text": "bushima: caption this @friend\n[img7: a cat on a sofa]",
+                "text": "[Dec 31, 4:00 PM] bushima: caption this @friend\n[img7: a cat on a sofa]",
             }],
             turns[0]["content"],
         )
@@ -61,12 +69,29 @@ class PromptTests(unittest.TestCase):
 
         self.assertIn("[img7: description unavailable]", turns[0]["content"][0]["text"])
 
-    def test_message_to_turn_prefers_steps_dump(self):
-        steps_dump = [{"type": "assistant_message", "content": "cached"}]
+    def test_message_to_turn_rebuilds_user_turn_and_keeps_saved_steps(self):
+        steps_dump = [
+            {"type": "user_input", "content": [{"type": "text", "text": "stale user turn"}]},
+            {"type": "assistant_message", "content": "cached"},
+        ]
 
-        self.assertIs(
-            steps_dump,
-            message_to_turn(self.make_message(steps_dump=steps_dump)),
+        turns = message_to_turn(self.make_message(steps_dump=steps_dump))
+
+        self.assertEqual(
+            "[Dec 31, 4:00 PM] bushima: caption this @friend",
+            turns[0]["content"][0]["text"],
+        )
+        self.assertEqual(steps_dump[1:], turns[1:])
+
+    def test_message_to_turn_shows_stored_reply_context(self):
+        message = self.make_message()
+        message.reply_context = 'replying to your message: "ramen?"'
+
+        turns = message_to_turn(message)
+
+        self.assertEqual(
+            '[Dec 31, 4:00 PM] bushima (replying to your message: "ramen?"): caption this @friend',
+            turns[0]["content"][0]["text"],
         )
 
     def test_image_message_keeps_saved_reply_and_tool_steps(self):
@@ -126,13 +151,176 @@ class ReplyContextTests(unittest.IsolatedAsyncioTestCase):
             _, turns = await build_prompt(message, memory=memory)
 
         self.assertEqual(
-            (
-                '[REPLIED TO MESSAGE: "the original message"]\n'
-                "bushima: @nabemono what do you mean?"
-            ),
+            '[Dec 31, 4:00 PM] bushima (replying to a message: "the original message"): '
+            "@nabemono what do you mean?",
             turns[0]["content"][0]["text"],
         )
+        # Kept on the stored message, so later prompts still show it.
+        self.assertEqual('replying to a message: "the original message"', message.reply_context)
 
+
+class FormattingTests(unittest.TestCase):
+    def test_speaker_label_adds_display_name_and_bot_tag(self):
+        self.assertEqual("alice", speaker_label(SimpleNamespace(name="alice", display_name="alice")))
+        self.assertEqual("alice (Alice!)", speaker_label(SimpleNamespace(name="alice", display_name="Alice!")))
+        self.assertEqual("helper [bot]", speaker_label(SimpleNamespace(name="helper", bot=True)))
+
+    def test_reply_context_names_author_or_you(self):
+        me = SimpleNamespace(id=9)
+        message = SimpleNamespace(guild=SimpleNamespace(me=me))
+        mine = SimpleNamespace(content="ramen?", author=SimpleNamespace(id=9, name="nabemono"))
+        theirs = SimpleNamespace(content="hi", author=SimpleNamespace(id=3, name="carol", display_name="Carol"))
+
+        self.assertEqual('replying to your message: "ramen?"', reply_context_text(mine, message))
+        self.assertEqual('replying to carol (Carol): "hi"', reply_context_text(theirs, message))
+        self.assertIsNone(reply_context_text(SimpleNamespace(content=""), message))
+
+    def test_reply_context_quote_is_shortened(self):
+        long = SimpleNamespace(content="x" * 1000, author=SimpleNamespace(id=3, name="carol"))
+
+        self.assertLess(len(reply_context_text(long)), 400)
+
+    def test_current_time_is_readable(self):
+        moment = datetime(2026, 11, 28, 6, 12, tzinfo=timezone.utc)
+
+        self.assertEqual("Friday, November 27, 2026, 10:12 PM PST", format_current_time(moment))
+
+
+TEMPLATE = """static persona
+
+current time: {time}
+
+how you feel about {user}:
+{affection}
+
+{autonomy}
+
+{target}
+"""
+
+
+class TemplateTests(unittest.TestCase):
+    def test_fills_placeholders_and_drops_empty_paragraphs(self):
+        rendered = render_template(TEMPLATE, {
+            "time": "noon", "user": "alice", "affection": "", "autonomy": "", "target": "",
+        })
+
+        self.assertEqual("static persona\n\ncurrent time: noon", rendered)
+
+    def test_keeps_unknown_braces(self):
+        self.assertEqual("say {this}", render_template("say {this}", {"time": "noon"}))
+
+
+class SystemPromptTests(unittest.IsolatedAsyncioTestCase):
+    def make_message(self, id, name, content):
+        return StoredMessage(
+            id=id, attachments=[], author=SimpleNamespace(id=id, name=name),
+            channel=SimpleNamespace(id=10), content=content,
+            created_at=datetime(2026, 1, 1, 0, id, tzinfo=timezone.utc), mentions=[],
+        )
+
+    async def build(self, target, context, autonomous=False):
+        memory = SimpleNamespace(get_messages=lambda *args: context)
+        with (
+            patch("src.prompts.load_system_prompt", return_value=TEMPLATE),
+            patch("src.prompts.load_affection", return_value="you like {user}."),
+            patch("src.prompts.load_autonomy_note", return_value="you joined {user}."),
+            patch("src.prompts.load_autonomy_reply_note", return_value="{user} is talking to you."),
+            patch("builtins.print"),
+        ):
+            prompt, _ = await build_prompt(target, memory=memory, autonomous=autonomous)
+        return prompt
+
+    async def test_static_prompt_comes_first_and_situation_last(self):
+        message = self.make_message(1, "alice", "hi")
+
+        prompt = await self.build(message, [message])
+
+        self.assertTrue(prompt.startswith("static persona\n\ncurrent time: "))
+        self.assertTrue(prompt.endswith("how you feel about alice:\nyou like alice."))
+
+    async def test_join_names_its_target_and_later_messages(self):
+        target = self.make_message(1, "alice", "anyone want ramen")
+        later = [self.make_message(2, "bob", "lol"), self.make_message(3, "carol", "same")]
+
+        prompt = await self.build(target, [target, *later], autonomous="join")
+
+        self.assertIn(
+            "the message you're replying to:\n[Dec 31, 4:01 PM] alice: anyone want ramen", prompt
+        )
+        self.assertIn("2 messages came after it", prompt)
+
+    async def test_join_on_latest_message_has_no_later_note(self):
+        target = self.make_message(1, "alice", "anyone want ramen")
+
+        prompt = await self.build(target, [target], autonomous="join")
+
+        self.assertIn("the message you're replying to:", prompt)
+        self.assertNotIn("came after it", prompt)
+
+    async def test_reply_autonomy_has_no_target_note(self):
+        target = self.make_message(1, "alice", "ramen?")
+        later = self.make_message(2, "bob", "lol")
+
+        prompt = await self.build(target, [target, later], autonomous="reply")
+
+        self.assertIn("alice is talking to you.", prompt)
+        self.assertNotIn("the message you're replying to", prompt)
+
+
+def answered(id, page_text):
+    message = StoredMessage(
+        id=id, attachments=[], author=SimpleNamespace(id=1, name="alice"),
+        channel=SimpleNamespace(id=10), content=f"look up {id}",
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), mentions=[],
+    )
+    message.steps_dump = [
+        {"type": "function_call", "id": f"c{id}", "name": "visit_page", "arguments": {"url": "x"}},
+        {"type": "function_result", "name": "visit_page", "call_id": f"c{id}",
+         "result": [{"type": "text", "text": page_text}]},
+        {"type": "assistant_message", "content": [{"type": "text", "text": "found it"}]},
+    ]
+    return message
+
+
+class ToolResultTrimTests(unittest.IsolatedAsyncioTestCase):
+    def test_long_result_becomes_a_note_and_stored_step_is_untouched(self):
+        step = answered(1, "x" * 8000).steps_dump[1]
+
+        trimmed = trim_tool_result(step, max_chars=500)
+
+        self.assertEqual(
+            "[earlier visit_page result, 8000 characters, omitted. call the tool again if you need it]",
+            trimmed["result"][0]["text"],
+        )
+        self.assertEqual("c1", trimmed["call_id"])
+        self.assertEqual("x" * 8000, step["result"][0]["text"])
+
+    def test_short_result_and_other_steps_are_kept(self):
+        steps = answered(1, "ok").steps_dump
+
+        self.assertEqual(steps, [trim_tool_result(step, max_chars=500) for step in steps])
+
+    async def test_only_the_latest_answered_message_keeps_full_results(self):
+        older, latest = answered(1, "a" * 2000), answered(2, "b" * 2000)
+        current = StoredMessage(
+            id=3, attachments=[], author=SimpleNamespace(id=1, name="alice"),
+            channel=SimpleNamespace(id=10), content="continue",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), mentions=[],
+        )
+        memory = SimpleNamespace(get_messages=lambda *args: [older, latest, current])
+
+        with (
+            patch("src.prompts.load_system_prompt", return_value="persona"),
+            patch("src.prompts.load_affection", return_value=""),
+            patch("builtins.print"),
+        ):
+            _, turns = await build_prompt(current, memory=memory)
+
+        results = [turn["result"][0]["text"] for turn in turns if turn["type"] == "function_result"]
+        self.assertIn("omitted", results[0])
+        self.assertEqual("b" * 2000, results[1])
+        self.assertEqual("a" * 2000, older.steps_dump[1]["result"][0]["text"])
 
 if __name__ == "__main__":
     unittest.main()

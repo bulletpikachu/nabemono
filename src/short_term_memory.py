@@ -36,6 +36,7 @@ class StoredMessage:
         mentions,
         images=None,
         steps_dump=None,
+        reply_context=None,
     ):
         self.id = id
         self.attachments = attachments
@@ -45,12 +46,18 @@ class StoredMessage:
         self.created_at = created_at
         self.mentions = mentions
         self.images = images or []
+        # The line describing the message this one replies to, if any
+        # (src.prompts.reply_context_text). Kept so later prompts still show it.
+        self.reply_context = reply_context
 
         # nabemono internal state
         self.steps_dump = steps_dump or []
 
     @classmethod
     def from_discord(cls, message):
+        from src.prompts import reply_context_text
+
+        reference = getattr(message, "reference", None)
         return cls(
             id=message.id,
             attachments=list(message.attachments),
@@ -59,6 +66,7 @@ class StoredMessage:
             content=message.content.replace("—", ""),
             created_at=message.created_at,
             mentions=list(message.mentions),
+            reply_context=reply_context_text(getattr(reference, "resolved", None), message),
         )
 
 class MemoryManager:

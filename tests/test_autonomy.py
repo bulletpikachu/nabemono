@@ -560,7 +560,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         request = AsyncMock(side_effect=[call, done])
         execute = AsyncMock(return_value="should not run")
         with (
-            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}"),
+            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch("src.response._request_completion", new=request),
             patch("src.response.execute_tool_call", new=execute),
@@ -582,7 +582,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         done = {"choices": [{"message": {"role": "assistant", "content": "sure."}}], "usage": {}}
         request = AsyncMock(return_value=done)
         with (
-            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}"),
+            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch("src.response._request_completion", new=request),
             patch("builtins.print"),
@@ -599,7 +599,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         done = {"choices": [{"message": {"role": "assistant", "content": "hi."}}], "usage": {}}
         request = AsyncMock(return_value=done)
         with (
-            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}"),
+            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch("src.response._request_completion", new=request),
             patch("builtins.print"),

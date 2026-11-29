@@ -37,6 +37,13 @@ AUTONOMY_ALLOWED_TOOLS = {
     ).replace(" ", "").split(",") if name
 }
 
+# Messages per channel kept in short-term memory and sent to the response model
+# (the autonomy decision model reads the same messages).
+RESPONSE_HISTORY_MESSAGES = int(os.getenv("RESPONSE_HISTORY_MESSAGES", "40"))
+# Tool results from earlier replies longer than this are replaced with a short
+# note in the prompt. The most recent reply's results are always sent in full.
+OLD_TOOL_RESULT_MAX_CHARS = int(os.getenv("OLD_TOOL_RESULT_MAX_CHARS", "500"))
+
 # Tool rounds allowed in one reply, and what nabemono says when it runs out.
 # The turn is saved, so a follow-up like "continue" sees every tool result so far.
 RESPONSE_MAX_TOOL_ROUNDS = int(os.getenv("RESPONSE_MAX_TOOL_ROUNDS", "8"))

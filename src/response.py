@@ -144,6 +144,17 @@ def _user_content(content):
     return parts
 
 
+def _as_parts(content):
+    return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+
+
+def _merge_user_content(first, second):
+    """Two user turns' content as one: joined text, or text and image parts in order."""
+    if isinstance(first, str) and isinstance(second, str):
+        return f"{first}\n{second}"
+    return [*_as_parts(first), {"type": "text", "text": "\n"}, *_as_parts(second)]
+
+
 def _history_to_messages(history):
     """Convert stored steps to OpenAI Chat Completions messages."""
     messages = []
@@ -173,7 +184,13 @@ def _history_to_messages(history):
 
         flush_tool_calls()
         if step_type == "user_input":
-            messages.append({"role": "user", "content": _user_content(step.get("content"))})
+            content = _user_content(step.get("content"))
+            if messages and messages[-1].get("role") == "user":
+                # Channel messages nabemono didn't answer run together: send them
+                # as one transcript-like user turn instead of a run of user turns.
+                messages[-1]["content"] = _merge_user_content(messages[-1]["content"], content)
+            else:
+                messages.append({"role": "user", "content": content})
         elif step_type == "assistant_message":
             messages.append({"role": "assistant", "content": _content_text(step.get("content", ""))})
         elif step_type == "function_result":
@@ -278,8 +295,8 @@ async def get_response(message, affection="neutral", memory=None, autonomous=Fal
     analytics["total_tokens"] = analytics["input_tokens"] + analytics["output_tokens"]
 
     # ------- ADD TO MEMORY -------
-    # Store a complete turn replacement: user_input + model/tool steps so
-    # message_to_turn can replay the full history next time.
+    # Store the turn's user_input and model/tool steps. message_to_turn replays
+    # the model/tool steps next time and rebuilds the user turn from the message.
     if memory:
         user_turns = []
         for stored_message in memory.get_messages(message.channel.id):

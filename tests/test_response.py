@@ -563,5 +563,33 @@ class HistoryConversionTests(unittest.TestCase):
         ], messages)
 
 
+    def test_consecutive_user_turns_become_one_message(self):
+        messages = _history_to_messages([
+            {"type": "user_input", "content": [{"type": "text", "text": "alice: hi"}]},
+            {"type": "user_input", "content": [{"type": "text", "text": "bob: yo"}]},
+            {"type": "assistant_message", "content": [{"type": "text", "text": "hey"}]},
+            {"type": "user_input", "content": [{"type": "text", "text": "carol: sup"}]},
+        ])
+
+        self.assertEqual([
+            {"role": "user", "content": "alice: hi\nbob: yo"},
+            {"role": "assistant", "content": "hey"},
+            {"role": "user", "content": "carol: sup"},
+        ], messages)
+
+    def test_merged_user_turns_keep_image_parts_in_order(self):
+        messages = _history_to_messages([
+            {"type": "user_input", "content": [{"type": "text", "text": "alice: look"},
+                                               {"type": "image", "data": "AAAA", "mime_type": "image/png"}]},
+            {"type": "user_input", "content": [{"type": "text", "text": "bob: nice"}]},
+        ])
+
+        self.assertEqual(1, len(messages))
+        self.assertEqual(
+            ["text", "image_url", "text", "text"],
+            [part["type"] for part in messages[0]["content"]],
+        )
+        self.assertEqual("bob: nice", messages[0]["content"][-1]["text"])
+
 if __name__ == "__main__":
     unittest.main()

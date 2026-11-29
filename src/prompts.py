@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 from src.short_term_memory import MemoryManager
 from src import vision
-from src.config import NATIVE_IMAGE_LIMIT
+from src.config import NATIVE_IMAGE_LIMIT, OLD_TOOL_RESULT_MAX_CHARS
 from src.affection import affection_check, get_users, get_affection
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -66,6 +66,151 @@ def loggable(value):
     return value
 
 
+PACIFIC = ZoneInfo("America/Los_Angeles")
+# Longest quote of a replied-to or target message shown in a prompt.
+QUOTE_MAX_CHARS = 300
+
+
+def _pacific(moment):
+    if not isinstance(moment, datetime):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(PACIFIC)
+
+
+def _clock(moment):
+    return f"{moment.hour % 12 or 12}:{moment:%M} {'AM' if moment.hour < 12 else 'PM'}"
+
+
+def format_current_time(moment):
+    """The current time as the system prompt states it, e.g. Thursday, November 27, 2026, 10:12 PM PST."""
+    moment = _pacific(moment)
+    return f"{moment:%A, %B} {moment.day}, {moment.year}, {_clock(moment)} {moment.tzname()}"
+
+
+def message_stamp(moment):
+    """A message's timestamp in Pacific time, e.g. [Nov 27, 10:12 PM]. Absolute, so a
+    message's text stays the same from one request to the next."""
+    moment = _pacific(moment)
+    if moment is None:
+        return ""
+    return f"[{moment:%b} {moment.day}, {_clock(moment)}]"
+
+
+def speaker_label(author):
+    """How a message's author is named in prompts: username, then display name when it
+    differs, then [bot] for bot accounts."""
+    name = getattr(author, "name", None) or "unknown"
+    display = getattr(author, "display_name", None)
+    label = f"{name} ({display})" if isinstance(display, str) and display and display != name else name
+    if getattr(author, "bot", False) is True:
+        label += " [bot]"
+    return label
+
+
+def _quote(text):
+    text = " ".join((text or "").split())
+    if len(text) > QUOTE_MAX_CHARS:
+        text = text[:QUOTE_MAX_CHARS].rstrip() + "..."
+    return text
+
+
+def _own_user(message):
+    """nabemono's own user in message's guild or DM, if the message object knows it."""
+    guild = getattr(message, "guild", None)
+    if guild is not None:
+        return getattr(guild, "me", None)
+    return getattr(getattr(message, "channel", None), "me", None)
+
+
+def reply_context_text(replied_message, message=None):
+    """Describe the message that message replies to, e.g. replying to alice: "...".
+    replied_message is the Discord message replied to (None, or one without text, gives None)."""
+    content = getattr(replied_message, "content", None)
+    if not isinstance(content, str) or not content.strip():
+        return None
+    author = getattr(replied_message, "author", None)
+    me = _own_user(message) if message is not None else None
+    if author is not None and me is not None and getattr(author, "id", None) == getattr(me, "id", object()):
+        who = "your message"
+    else:
+        who = speaker_label(author) if author is not None else "a message"
+    return f'replying to {who}: "{_quote(content)}"'
+
+
+def message_header(message):
+    """The start of a message's line: timestamp, speaker, and what it replies to."""
+    stamp = message_stamp(getattr(message, "created_at", None))
+    header = f"{stamp} {speaker_label(message.author)}" if stamp else speaker_label(message.author)
+    reply_context = getattr(message, "reply_context", None)
+    if reply_context:
+        header += f" ({reply_context})"
+    return header
+
+
+def _join_target_note(message, context):
+    """For a join: which message nabemono is answering, and that later ones are context."""
+    target = f"{message_header(message)}: {_quote(clean_content(message))}"
+    ids = [context_message.id for context_message in context]
+    later = len(ids) - ids.index(message.id) - 1 if message.id in ids else 0
+    note = f"the message you're replying to:\n{target}"
+    if later > 0:
+        note += (
+            f"\n{later} message{'s' if later > 1 else ''} came after it in the chat. "
+            f"{'they are' if later > 1 else 'it is'} context; your reply answers the message above."
+        )
+    return note
+
+
+def _has_reply_steps(message):
+    return any(step.get("type") != "user_input" for step in getattr(message, "steps_dump", None) or [])
+
+
+def _result_text(result):
+    if isinstance(result, list):
+        return "".join(block.get("text", "") for block in result if block.get("type") == "text")
+    return str(result or "")
+
+
+def trim_tool_result(step, max_chars=None):
+    """step, with a long tool result replaced by a short note. Returns a copy;
+    the stored step is never changed. Other steps come back as they are."""
+    max_chars = OLD_TOOL_RESULT_MAX_CHARS if max_chars is None else max_chars
+    if step.get("type") != "function_result":
+        return step
+    text = _result_text(step.get("result"))
+    if len(text) <= max_chars:
+        return step
+    note = (
+        f"[earlier {step.get('name') or 'tool'} result, {len(text)} characters, omitted. "
+        "call the tool again if you need it]"
+    )
+    return {**step, "result": [{"type": "text", "text": note}]}
+
+
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+# Always filled, so they never decide whether a paragraph is dropped.
+_ALWAYS_SET = {"time", "user"}
+
+
+def render_template(template, values):
+    """Fill template's {placeholders} from values. A paragraph (text between blank
+    lines) is dropped when the optional placeholders in it all came out empty, so
+    a header written next to {affection} goes away with it. Unknown {names} are left alone."""
+    paragraphs = []
+    for paragraph in re.split(r"\n[ \t]*\n", template.strip()):
+        optional = [name for name in _PLACEHOLDER.findall(paragraph)
+                    if name in values and name not in _ALWAYS_SET]
+        if optional and not any(values[name] for name in optional):
+            continue
+        paragraphs.append(_PLACEHOLDER.sub(
+            lambda match: str(values[match.group(1)]) if match.group(1) in values else match.group(0),
+            paragraph,
+        ))
+    return "\n\n".join(paragraphs)
+
+
 async def build_prompt(
     message,
     affection="neutral",
@@ -74,8 +219,8 @@ async def build_prompt(
 ):
     # CONTEXT
     system_prompt = load_system_prompt()
-    context = memory.get_messages(message.channel.id, 10, False) if memory else []
-    reply_context = await replied_message_context(message)
+    context = memory.get_messages(message.channel.id) if memory else []
+    await _ensure_reply_context(message, context)
     context_images = [
         image for context_message in context for image in getattr(context_message, "images", [])
     ]
@@ -85,46 +230,56 @@ async def build_prompt(
     else:
         attach_ids = None
         await vision.wait_for_descriptions(context_images)
+    # Tool results stay in full only for the most recent message nabemono
+    # answered (so "continue" and follow-ups see them); older ones are trimmed.
+    answered = [i for i, m in enumerate(context) if _has_reply_steps(m)]
+    latest_answered = answered[-1] if answered else None
     chat_history = []
-    for context_message in context:
+    for index, context_message in enumerate(context):
         turns = message_to_turn(context_message, attach_ids)
-        if (
-            reply_context
-            and context_message.id == message.id
-            and turns
-            and turns[0].get("type") == "user_input"
-        ):
-            content = turns[0].get("content") or []
-            text_block = next(
-                (block for block in content if block.get("type") == "text"),
-                None,
-            )
-            if text_block:
-                text_block["text"] = f"{reply_context}\n{text_block['text']}"
+        if latest_answered is not None and index < latest_answered:
+            turns = [trim_tool_result(step) for step in turns]
         chat_history.extend(turns)
 
-
-    # TIME
-    time_pacific = datetime.now(ZoneInfo("America/Los_Angeles")).isoformat()
-
     # BUILD PROMPT
-    prompt = (
-        system_prompt
-        .replace(
-            "{affection}",
-            load_affection(affection).replace("{user}", message.author.name),
-        )
-        .replace("{time}", time_pacific)
-    )
+    # system_prompt.txt marks every inserted piece with a {placeholder}. Keep
+    # them at the end of the file: the text before them stays identical between requests.
+    user = message.author.name
+    autonomy_note = ""
+    target = ""
     if autonomous:
         # "reply": someone talked to nabemono without an @-mention; "join" (or True): it joined uninvited.
-        note = load_autonomy_reply_note() if autonomous == "reply" else load_autonomy_note()
-        prompt += "\n\n" + note.strip().replace("{user}", message.author.name)
+        autonomy_note = load_autonomy_reply_note() if autonomous == "reply" else load_autonomy_note()
+        if autonomous != "reply":
+            target = _join_target_note(message, context)
+    prompt = render_template(system_prompt, {
+        "time": format_current_time(datetime.now(timezone.utc)),
+        "user": user,
+        "affection": load_affection(affection).replace("{user}", user).strip(),
+        "autonomy": autonomy_note.replace("{user}", user).strip(),
+        "target": target,
+    })
 
     # RETURN
     print(f"[PROMPT]: {prompt}")
     print(f"[CHAT HISTORY]: {loggable(chat_history)}")
     return prompt, chat_history
+
+
+async def _ensure_reply_context(message, context):
+    """Give the message being answered its reply context when storing it couldn't
+    (Discord didn't include the replied-to message, so it has to be fetched)."""
+    stored = next((m for m in context if m.id == message.id), None)
+    if getattr(stored, "reply_context", None) or getattr(message, "reply_context", None):
+        return
+    reply_context = await replied_message_context(message)
+    if reply_context:
+        for target in (stored, message):
+            if target is not None:
+                try:
+                    target.reply_context = reply_context
+                except AttributeError:
+                    pass
 
 
 async def replied_message_context(message):
@@ -140,31 +295,26 @@ async def replied_message_context(message):
             print(f"[REPLY CONTEXT ERROR]: {error}")
             return None
 
-    replied_content = getattr(replied_message, "content", "").strip()
-    if not replied_content:
-        return None
-
-    return f'[REPLIED TO MESSAGE: "{replied_content}"]'
+    return reply_context_text(replied_message, message)
 
 
 def message_to_turn(message, attach_ids=None):
-    """Build a message's user turn.
+    """Build a message's user turn, followed by nabemono's saved reply and tool steps for it.
+
+    The user turn is always rebuilt from the message (timestamp, speaker, reply
+    context, image text), never taken from steps_dump, so every request shows it
+    the same way.
 
     attach_ids is None in describe mode: each image becomes its Gemini
     description. In native mode it holds the ids of the images to attach as
     image blocks; any other image becomes a marker the inspect_image tool takes.
     """
     images = getattr(message, "images", [])
-    if message.steps_dump and not images:
-        return message.steps_dump
-    # A message with images rebuilds its user turn (image descriptions and
-    # attachments change between requests), then keeps the saved reply and tool
-    # steps after it, so nabemono still remembers what it did for that message.
     saved_steps = [
         step for step in (message.steps_dump or []) if step.get("type") != "user_input"
     ]
 
-    text = f"{message.author.name}: {clean_content(message)}"
+    text = f"{message_header(message)}: {clean_content(message)}"
     placeholders = []
     blocks = []
     for image in images:
