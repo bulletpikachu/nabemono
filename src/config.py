@@ -21,7 +21,7 @@ GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-decision-
 # checked at least every AUTONOMY_MAX_WAIT_SECONDS.
 AUTONOMY_QUIET_SECONDS = float(os.getenv("AUTONOMY_QUIET_SECONDS", "15"))
 AUTONOMY_MAX_WAIT_SECONDS = float(os.getenv("AUTONOMY_MAX_WAIT_SECONDS", "120"))
-AUTONOMY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_MIN_CONFIDENCE", "0.7"))
+AUTONOMY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_MIN_CONFIDENCE", "0.5"))
 # The reply check: is someone talking directly to nabemono, and does their
 # message warrant a reply?
 AUTONOMY_REPLY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_REPLY_MIN_CONFIDENCE", "0.7"))
