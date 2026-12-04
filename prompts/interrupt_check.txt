@@ -1,0 +1,14 @@
+In the Discord conversation above, nabemono is an AI assistant in the channel (lines marked [reply] are nabemono's earlier messages). nabemono is currently generating a reply to the active request shown above and has not sent anything yet, and a new message just arrived in the channel.
+
+Should nabemono discard its unfinished draft and restart so its single reply incorporates the new message? If you answer no, nabemono will finish its current reply as-is (and any separate new request aimed at nabemono will be answered separately afterward).
+
+Answer yes when the new message:
+- corrects, clarifies, or disambiguates the active request (for example "the anime, i mean", "she means episode 12", "not the fruit")
+- adds relevant details, constraints, or follow-up parts to the same request (for example "oh also make it vegetarian", "wait")
+- retracts or cancels the active request (for example "nvm", "never mind")
+
+Answer no when the new message:
+- asks a separate, unrelated question or makes a new independent request (even if it @-mentions nabemono)
+- is casual chat, a reaction ("lol", "ok", "brb"), or directed at someone else
+- is joking or trying to hijack another person's personal request (like a reminder or Canvas lookup)
+- you are unsure

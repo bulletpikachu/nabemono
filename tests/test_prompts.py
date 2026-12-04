@@ -267,6 +267,49 @@ class SystemPromptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("alice is talking to you.", prompt)
         self.assertNotIn("the message you're replying to", prompt)
 
+    async def test_exclude_message_ids_omits_queued_mentions_and_keeps_owner_user(self):
+        m1 = self.make_message(1, "alice", "@nabemono cook rice")
+        m2 = self.make_message(2, "bob", "@nabemono president?")
+        m3 = self.make_message(3, "bob", "she means jasmine rice")
+        memory = SimpleNamespace(get_messages=lambda *args: [m1, m2, m3])
+
+        with (
+            patch("src.prompts.load_system_prompt", return_value=TEMPLATE),
+            patch("src.prompts.load_affection", return_value="you like {user}."),
+            patch("builtins.print"),
+        ):
+            prompt, turns = await build_prompt(
+                m1,
+                memory=memory,
+                anchor_message=m3,
+                exclude_message_ids={m2.id},
+            )
+
+        texts = [turn["content"][0]["text"] for turn in turns]
+        self.assertEqual(2, len(texts))
+        self.assertIn("cook rice", texts[0])
+        self.assertIn("jasmine rice", texts[1])
+        self.assertIn("how you feel about alice:\nyou like alice.", prompt)
+        self.assertNotIn("the message you're replying to", prompt)
+
+    async def test_mention_before_already_answered_message_keeps_context_and_adds_target_note(self):
+        m1 = self.make_message(1, "alice", "@nabemono cook rice")
+        m2 = self.make_message(2, "bob", "@nabemono president?")
+        m3 = self.make_message(3, "alice", "jasmine rice")
+        m3.steps_dump = [{"type": "assistant_message", "content": [{"type": "text", "text": "rinse it"}]}]
+        memory = SimpleNamespace(get_messages=lambda *args: [m1, m2, m3])
+
+        with (
+            patch("src.prompts.load_system_prompt", return_value=TEMPLATE),
+            patch("src.prompts.load_affection", return_value="you like {user}."),
+            patch("builtins.print"),
+        ):
+            prompt, turns = await build_prompt(m2, memory=memory)
+
+        self.assertTrue(any(step.get("type") == "assistant_message" for step in turns))
+        self.assertIn("the message you're replying to:\n[Dec 31, 4:02 PM] bob: @nabemono president?", prompt)
+        self.assertIn("1 message came after it", prompt)
+
 
 def answered(id, page_text):
     message = StoredMessage(

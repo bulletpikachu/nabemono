@@ -47,6 +47,22 @@ OLD_TOOL_RESULT_MAX_CHARS = int(os.getenv("OLD_TOOL_RESULT_MAX_CHARS", "500"))
 # Tool rounds allowed in one reply, and what nabemono says when it runs out.
 # The turn is saved, so a follow-up like "continue" sees every tool result so far.
 RESPONSE_MAX_TOOL_ROUNDS = int(os.getenv("RESPONSE_MAX_TOOL_ROUNDS", "8"))
+
+# Per-channel turn queueing and in-flight interruption settings.
+# When a message amends an uncommitted in-flight reply, nabemono cancels the
+# draft, waits this long for any extra follow-up lines to land, and restarts.
+TURN_INTERRUPT_SETTLE_SECONDS = float(os.getenv("TURN_INTERRUPT_SETTLE_SECONDS", "3"))
+TURN_INTERRUPT_MAX_SETTLE_SECONDS = float(os.getenv("TURN_INTERRUPT_MAX_SETTLE_SECONDS", "12"))
+TURN_MAX_INTERRUPTIONS = int(os.getenv("TURN_MAX_INTERRUPTIONS", "3"))
+TURN_INTERRUPT_SAME_AUTHOR_MENTION_CONFIDENCE = float(
+    os.getenv("TURN_INTERRUPT_SAME_AUTHOR_MENTION_CONFIDENCE", "0.55")
+)
+TURN_INTERRUPT_SAME_AUTHOR_CONFIDENCE = float(
+    os.getenv("TURN_INTERRUPT_SAME_AUTHOR_CONFIDENCE", "0.7")
+)
+TURN_INTERRUPT_OTHER_AUTHOR_CONFIDENCE = float(
+    os.getenv("TURN_INTERRUPT_OTHER_AUTHOR_CONFIDENCE", "0.85")
+)
 RESPONSE_TOOL_LIMIT_MESSAGE = (
     os.getenv("RESPONSE_TOOL_LIMIT_MESSAGE")
     or "i hit my limit on tool calls for this one. say continue and i'll pick up where i left off."

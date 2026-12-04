@@ -381,6 +381,99 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([FALLBACK], output)
 
+    async def test_cancellation_propagates_without_fallback_or_partial_memory(self):
+        memory = MemoryManager(max_messages=10)
+        message = self.make_message()
+        await memory.add_message(message)
+        committed = []
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch("src.response._request_completion", new=AsyncMock(side_effect=asyncio.CancelledError())),
+            patch("builtins.print"),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await get_response(message, memory=memory, on_commit=lambda: committed.append(True))
+
+        self.assertEqual([], committed)
+        self.assertEqual([], memory.get_messages(10)[0].steps_dump)
+
+    async def test_committing_tool_calls_on_commit_before_execution_while_readonly_does_not(self):
+        message = self.make_message()
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+        events = []
+
+        readonly_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "c1", "type": "function",
+            "function": {"name": "web_search", "arguments": json.dumps({"query": "rice"})},
+        }]}}], "usage": {}}
+        committing_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "c2", "type": "function",
+            "function": {"name": "reminder", "arguments": json.dumps({"reminder_message": "rice", "seconds": 60})},
+        }]}}], "usage": {}}
+        final_round = {"choices": [{"message": {"role": "assistant", "content": "set."}}], "usage": {}}
+
+        async def fake_execute(msg, call):
+            events.append(("exec", call.name))
+            return "ok"
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(side_effect=[readonly_round, committing_round, final_round]),
+            ),
+            patch("src.response.execute_tool_call", new=fake_execute),
+            patch("builtins.print"),
+        ):
+            await get_response(message, memory=memory, on_commit=lambda: events.append(("commit", None)))
+
+        # web_search runs before commit; reminder triggers commit right before executing.
+        self.assertEqual(("exec", "web_search"), events[0])
+        self.assertEqual(("commit", None), events[1])
+        self.assertEqual(("exec", "reminder"), events[2])
+
+    async def test_anchor_message_stores_steps_while_owner_message_runs_tools(self):
+        owner = SimpleNamespace(
+            id=100, attachments=[], author=SimpleNamespace(id=1, name="alice"),
+            channel=SimpleNamespace(id=10), content="@nabemono remind me",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), mentions=[],
+        )
+        anchor = SimpleNamespace(
+            id=101, attachments=[], author=SimpleNamespace(id=2, name="bob"),
+            channel=SimpleNamespace(id=10), content="she means in 5 minutes",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), mentions=[],
+        )
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(owner)
+        await memory.add_message(anchor)
+
+        tool_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "c1", "type": "function",
+            "function": {"name": "reminder", "arguments": json.dumps({"reminder_message": "x", "seconds": 300})},
+        }]}}], "usage": {}}
+        final_round = {"choices": [{"message": {"role": "assistant", "content": "ok."}}], "usage": {}}
+        tool_authors = []
+
+        async def fake_execute(msg, call):
+            tool_authors.append(msg.author.name)
+            return "ok"
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)) as mocked_build,
+            patch("src.response._request_completion", new=AsyncMock(side_effect=[tool_round, final_round])),
+            patch("src.response.execute_tool_call", new=fake_execute),
+            patch("builtins.print"),
+        ):
+            await get_response(owner, memory=memory, anchor_message=anchor)
+
+        self.assertEqual(["alice"], tool_authors)
+        self.assertEqual(anchor, mocked_build.await_args.kwargs["anchor_message"])
+        stored_owner, stored_anchor = memory.get_messages(10)
+        self.assertEqual([], stored_owner.steps_dump)
+        self.assertTrue(any(step["type"] == "assistant_message" for step in stored_anchor.steps_dump))
+
 
 class RequestCompletionTests(unittest.IsolatedAsyncioTestCase):
     """Runs _request_completion against a local HTTP server."""

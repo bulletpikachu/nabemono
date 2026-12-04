@@ -16,6 +16,7 @@ from src.quotes import get_clear_quote
 from src.classifier import affection_classifier
 from src.response import get_response
 from src.autonomy import AutonomyManager
+from src.turns import TurnCoordinator
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
 from src.web import WebServer
@@ -47,6 +48,7 @@ class NabemonoBot(commands.Bot):
         await self.web.start()
 
     async def close(self) -> None:
+        await turn_coordinator.close()
         await canvas_scheduler.close()
         await self.web.close()
         await super().close()
@@ -56,7 +58,16 @@ client = NabemonoBot()
 register_canvas_commands(client)
 
 response_memory = MemoryManager(max_messages=RESPONSE_HISTORY_MESSAGES, describe_images=True)
-autonomy = AutonomyManager(response_memory, respond=lambda target, kind: _reply(target, autonomous=kind))
+autonomy = AutonomyManager(
+    response_memory,
+    respond=lambda target, kind: turn_coordinator.submit_autonomous(target, kind),
+)
+turn_coordinator = TurnCoordinator(
+    response_memory,
+    respond=lambda turn: _reply_turn(turn),
+    on_mention_started=autonomy.mention_reply_started,
+    on_mention_finished=autonomy.mention_reply_finished,
+)
 analytics_store = ResponseAnalyticsStore()
 
 
@@ -301,18 +312,21 @@ async def on_message(message):
         await message.channel.send(stickers=[sticker])
         return
     
-    if message.guild is not None and client.user not in message.mentions:
-        # Not addressed to nabemono: in autonomy channels, the decision model
-        # may still have it join in once the conversation goes quiet.
-        if not message.content.startswith("!"):
-            autonomy.observe(message, replying_to_bot=_replies_to_nabemono(message))
-        return
-    
     if message.content.lower().startswith("!"):
         return
 
+    is_mention = message.guild is None or client.user in message.mentions
+    if not is_mention:
+        # In any channel, a non-mention arriving while an uncommitted reply is
+        # in-flight may clarify, correct, or retract it.
+        if turn_coordinator.has_interruptible_turn(message.channel.id):
+            turn_coordinator.submit_message(message, mentioned=False)
+        # In autonomy channels, the decision model may still join in or follow up.
+        autonomy.observe(message, replying_to_bot=_replies_to_nabemono(message))
+        return
+
     # -------- SEND RESPONSE --------
-    await _reply(message)
+    turn_coordinator.submit_message(message, mentioned=True)
 
 
 def _replies_to_nabemono(message):
@@ -322,36 +336,42 @@ def _replies_to_nabemono(message):
     return bool(resolved is not None and getattr(resolved, "author", None) == client.user)
 
 
-async def _reply(message, autonomous=False):
-    """Answer message in its channel. autonomous is the kind of unprompted reply:
+def _has_newer_messages(anchor_message):
+    messages = response_memory.get_messages(anchor_message.channel.id)
+    if not messages:
+        return False
+    return messages[-1].id != anchor_message.id
+
+
+async def _reply_turn(turn):
+    """Answer one turn in its channel. autonomous is the kind of unprompted reply:
     "reply" (someone talked to nabemono without an @-mention) is answered like a
     mention; "join" (nabemono joined uninvited) gets the restricted prompt and
     tools and doesn't touch the author's affection."""
-    if not autonomous:
-        # A mention reply skips the autonomy window it falls in.
-        autonomy.mention_reply_started(message.channel.id)
-    try:
-        await _send_reply(message, autonomous)
-    finally:
-        if not autonomous:
-            autonomy.mention_reply_finished(message.channel.id)
+    await _send_reply(turn)
 
-    if autonomous and autonomous != "reply":
+    if turn.autonomous and turn.autonomous != "reply":
         return
-    affection = await affection_classifier(message)
+    affection = await affection_classifier(turn.owner_message)
     if affection is not None:
-        update_affection(message.author.name, affection)
+        update_affection(turn.owner_message.author.name, affection)
 
 
-async def _send_reply(message, autonomous):
+async def _send_reply(turn):
+    message = turn.owner_message
+    anchor = turn.anchor_message
     affection_state = affection_check(get_affection(message.author.name))
     async with message.channel.typing():
         reply_messages, analytics_info = await get_response(
             message,
             affection_state,
             response_memory,
-            autonomous=autonomous,
+            autonomous=turn.autonomous,
+            anchor_message=anchor,
+            exclude_message_ids=turn.exclude_message_ids,
+            on_commit=turn.mark_committed,
         )
+        turn.mark_committed()
         for interim in analytics_info.get("interim_messages") or []:
             _store_response_analytics(
                 int(interim["message_id"]),
@@ -361,9 +381,18 @@ async def _send_reply(message, autonomous):
                 is_interim=True,
             )
         # split_reply keeps every message within Discord's length limit.
+        # Use a Discord reply on the first chunk when newer messages arrived
+        # after this turn's anchor so it's clear which message is being answered.
+        use_discord_reply = _has_newer_messages(anchor) and hasattr(message, "reply")
         response_messages = []
-        for reply_message in reply_messages:
-            sent_message = await message.channel.send(reply_message)
+        for index, reply_message in enumerate(reply_messages):
+            if index == 0 and use_discord_reply:
+                try:
+                    sent_message = await message.reply(reply_message, mention_author=False)
+                except discord.HTTPException:
+                    sent_message = await message.channel.send(reply_message)
+            else:
+                sent_message = await message.channel.send(reply_message)
             response_messages.append(sent_message)
 
         if response_messages:

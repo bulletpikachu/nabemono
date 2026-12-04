@@ -37,6 +37,10 @@ def load_autonomy_reply_note():
     return load_prompt_file(PROMPTS_PATH / "autonomy_reply_note.txt")
 
 
+def load_interrupt_check():
+    return load_prompt_file(PROMPTS_PATH / "interrupt_check.txt")
+
+
 def clean_content(message):
     content = message.content
 
@@ -216,11 +220,27 @@ async def build_prompt(
     affection="neutral",
     memory: MemoryManager = None,
     autonomous=False,
+    *,
+    anchor_message=None,
+    exclude_message_ids=None,
 ):
     # CONTEXT
     system_prompt = load_system_prompt()
-    context = memory.get_messages(message.channel.id) if memory else []
+    anchor = anchor_message or message
+    context = list(memory.get_messages(message.channel.id)) if memory else []
+    if exclude_message_ids:
+        keep_ids = {message.id, anchor.id}
+        excluded = set(exclude_message_ids) - keep_ids
+        if excluded:
+            context = [m for m in context if m.id not in excluded]
+    anchor_index = next((i for i, m in enumerate(context) if m.id == anchor.id), None)
+    if anchor_index is not None and anchor_index < len(context) - 1:
+        has_later_answer = any(_has_reply_steps(m) for m in context[anchor_index + 1 :])
+        if autonomous not in ("join", True) and not has_later_answer:
+            context = context[: anchor_index + 1]
     await _ensure_reply_context(message, context)
+    if anchor is not message:
+        await _ensure_reply_context(anchor, context)
     context_images = [
         image for context_message in context for image in getattr(context_message, "images", [])
     ]
@@ -252,6 +272,8 @@ async def build_prompt(
         autonomy_note = load_autonomy_reply_note() if autonomous == "reply" else load_autonomy_note()
         if autonomous != "reply":
             target = _join_target_note(message, context)
+    elif anchor_index is not None and anchor_index < len(context) - 1:
+        target = _join_target_note(message, context)
     prompt = render_template(system_prompt, {
         "time": format_current_time(datetime.now(timezone.utc)),
         "user": user,

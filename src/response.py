@@ -98,6 +98,9 @@ def _print_thought_summary(message):
 
 # Tools left out in native image mode, where the model sees images itself.
 NATIVE_MODE_EXCLUDED_TOOLS = {"inspect_image"}
+# Side-effecting or externally visible tools: once one starts, the turn has
+# crossed the point of no return and can no longer be cancelled by an interrupt.
+COMMITTING_TOOLS = frozenset({"interim_message", "reminder", "cancel_reminder", "send_file"})
 
 
 def _tool_definitions(allowed=None):
@@ -264,7 +267,16 @@ def _autonomy_kind(autonomous):
     return "join" if autonomous is True else autonomous
 
 
-async def get_response(message, affection="neutral", memory=None, autonomous=False):
+async def get_response(
+    message,
+    affection="neutral",
+    memory=None,
+    autonomous=False,
+    *,
+    anchor_message=None,
+    exclude_message_ids=None,
+    on_commit=None,
+):
     """Reply to message. autonomous is the kind of unprompted reply, if any:
     "reply" when someone talked to nabemono without an @-mention (the prompt says
     so; all tools stay available), or "join" (or True) when it joins a
@@ -283,39 +295,71 @@ async def get_response(message, affection="neutral", memory=None, autonomous=Fal
         "interim_messages": [],
     }
     try:
-        output, new_steps = await _run_turn(message, affection, memory, analytics, autonomous)
+        output, new_steps = await _run_turn(
+            message,
+            affection,
+            memory,
+            analytics,
+            autonomous,
+            anchor_message=anchor_message,
+            exclude_message_ids=exclude_message_ids,
+            on_commit=on_commit,
+        )
     except Exception as error:
         # Any failure (upstream error, timeout, bad response, prompt build)
         # still gets a reply, and nothing half-finished is stored in memory.
+        if on_commit:
+            on_commit()
         print(f"[RESPONSE ERROR]: {type(error).__name__}: {error}")
         analytics["error"] = f"{type(error).__name__}: {error}"
         analytics["total_tokens"] = analytics["input_tokens"] + analytics["output_tokens"]
         return [RESPONSE_FALLBACK_MESSAGE], analytics
 
+    if on_commit:
+        on_commit()
     analytics["total_tokens"] = analytics["input_tokens"] + analytics["output_tokens"]
 
     # ------- ADD TO MEMORY -------
-    # Store the turn's user_input and model/tool steps. message_to_turn replays
-    # the model/tool steps next time and rebuilds the user turn from the message.
+    # Store the turn's user_input and model/tool steps on the anchor message
+    # (the latest message folded into this turn). message_to_turn replays the
+    # model/tool steps next time and rebuilds the user turn from the message.
+    target_anchor = anchor_message or message
     if memory:
         user_turns = []
-        for stored_message in memory.get_messages(message.channel.id):
-            if stored_message.id == message.id:
+        for stored_message in memory.get_messages(target_anchor.channel.id):
+            if stored_message.id == target_anchor.id:
                 user_turns = message_to_turn(stored_message)
                 break
-        memory.dump_steps(message, user_turns + new_steps)
+        memory.dump_steps(target_anchor, user_turns + new_steps)
 
     return output, analytics
 
 
-async def _run_turn(message, affection, memory, analytics, autonomous=False):
+async def _run_turn(
+    message,
+    affection,
+    memory,
+    analytics,
+    autonomous=False,
+    *,
+    anchor_message=None,
+    exclude_message_ids=None,
+    on_commit=None,
+):
     """Run the tool loop. Returns (reply messages, new history steps)."""
     kind = _autonomy_kind(autonomous)
     allowed_tools = AUTONOMY_ALLOWED_TOOLS if kind == "join" else None
     if kind:
         analytics["autonomous"] = kind
     # ------- BUILD PROMPT -------
-    system_instruction, prompt_history = await build_prompt(message, affection, memory, autonomous=kind)
+    prompt_kwargs = {"autonomous": kind}
+    if anchor_message is not None:
+        prompt_kwargs["anchor_message"] = anchor_message
+    if exclude_message_ids is not None:
+        prompt_kwargs["exclude_message_ids"] = exclude_message_ids
+    system_instruction, prompt_history = await build_prompt(
+        message, affection, memory, **prompt_kwargs
+    )
     history = list(prompt_history)
     print(f"[MODEL]: {RESPONSE_MODEL}")
 
@@ -387,6 +431,8 @@ async def _run_turn(message, affection, memory, analytics, autonomous=False):
                     raise PermissionError(
                         f"{tool_call.name} isn't available when joining a conversation uninvited"
                     )
+                if on_commit and tool_call.name in COMMITTING_TOOLS:
+                    on_commit()
                 function_response = await execute_tool_call(message, tool_call)
             except Exception as error:
                 print(f"[TOOL ERROR]: {tool_call.name}: {error}")
