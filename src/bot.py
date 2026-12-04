@@ -3,6 +3,8 @@ from discord.ext import commands
 from discord import app_commands
 from src.config import (
     CHANNEL_IDS,
+    MESSAGE_INDEX_AUTO_BACKFILL,
+    MESSAGE_INDEX_BACKFILL_LIMIT,
     OWNER_ID,
     PERSONA_DASHBOARD_PASSWORD,
     RESPONSE_HISTORY_MESSAGES,
@@ -12,6 +14,7 @@ from src.config import (
     WEB_PORT,
 )
 from src.short_term_memory import MemoryManager
+from src.message_index import message_index
 from src.quotes import get_clear_quote
 from src.classifier import affection_classifier
 from src.response import get_response
@@ -42,12 +45,19 @@ class NabemonoBot(commands.Bot):
             PERSONA_DASHBOARD_PASSWORD,
             WEB_BASE_URL,
         )
+        self._backfill_task: asyncio.Task | None = None
 
     async def setup_hook(self) -> None:
         await super().setup_hook()
         await self.web.start()
 
     async def close(self) -> None:
+        if self._backfill_task and not self._backfill_task.done():
+            self._backfill_task.cancel()
+            try:
+                await self._backfill_task
+            except asyncio.CancelledError:
+                pass
         await turn_coordinator.close()
         await canvas_scheduler.close()
         await self.web.close()
@@ -139,7 +149,10 @@ async def on_ready():
     print(f"[AUTONOMY]: {autonomy.startup_summary()}")
     reminder_scheduler.start(client)
     canvas_scheduler.start(client)
-    asyncio.create_task(_prepare_wikipedia())
+    if MESSAGE_INDEX_AUTO_BACKFILL and (
+        client._backfill_task is None or client._backfill_task.done()
+    ):
+        client._backfill_task = asyncio.create_task(_backfill_message_index())
 
 
 @client.tree.command(name="autonomy", description="pause, resume, or check nabemono's autonomous replies")
@@ -240,6 +253,12 @@ async def _send_detail(channel, heading, details):
 
 @client.event
 async def on_message(message):
+    # -------- INDEX FOR FULL-TEXT SEARCH --------
+    try:
+        await asyncio.to_thread(message_index.upsert_message, message)
+    except Exception as error:
+        print(f"[MESSAGE INDEX ERROR]: upsert {getattr(message, 'id', '?')}: {error}")
+
     # -------- ADD TO SHORT-TERM MEMORY --------
     if message.author == client.user: # nabemono's messages are stored in memory during response generation
         return
@@ -338,9 +357,7 @@ def _replies_to_nabemono(message):
 
 def _has_newer_messages(anchor_message):
     messages = response_memory.get_messages(anchor_message.channel.id)
-    if not messages:
-        return False
-    return messages[-1].id != anchor_message.id
+    return any(message.id > anchor_message.id for message in messages)
 
 
 async def _reply_turn(turn):
@@ -412,14 +429,46 @@ async def _send_reply(turn):
             )
 
 
-async def _prepare_wikipedia():
+@client.event
+async def on_raw_message_edit(payload):
     try:
-        from src.wikipedia import ensure_wikipedia
-
-        path = await ensure_wikipedia()
-        print(f"[WIKIPEDIA]: ready ({path})")
+        channel = client.get_channel(payload.channel_id)
+        await asyncio.to_thread(
+            message_index.handle_raw_message_edit,
+            payload,
+            channel=channel,
+        )
     except Exception as error:
-        print(f"[WIKIPEDIA ERROR]: {error}")
+        print(f"[MESSAGE INDEX ERROR]: edit {getattr(payload, 'message_id', '?')}: {error}")
+
+
+@client.event
+async def on_raw_message_delete(payload):
+    try:
+        await asyncio.to_thread(message_index.handle_raw_message_delete, payload)
+    except Exception as error:
+        print(f"[MESSAGE INDEX ERROR]: delete {getattr(payload, 'message_id', '?')}: {error}")
+
+
+@client.event
+async def on_raw_bulk_message_delete(payload):
+    try:
+        await asyncio.to_thread(message_index.handle_raw_bulk_message_delete, payload)
+    except Exception as error:
+        print(f"[MESSAGE INDEX ERROR]: bulk delete: {error}")
+
+
+async def _backfill_message_index():
+    try:
+        indexed = await message_index.backfill_client(
+            client,
+            limit=MESSAGE_INDEX_BACKFILL_LIMIT,
+        )
+        print(f"[MESSAGE INDEX]: ready ({indexed} messages synced)")
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        print(f"[MESSAGE INDEX ERROR]: backfill: {error}")
 
 
 def run_bot():

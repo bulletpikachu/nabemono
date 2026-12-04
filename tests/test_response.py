@@ -142,8 +142,6 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("interim_message", tool_names)
         self.assertIn("web_search", tool_names)
         self.assertIn("visit_page", tool_names)
-        self.assertIn("wikipedia_search", tool_names)
-        self.assertIn("wikipedia_page", tool_names)
         self.assertIn("read_channel_history", tool_names)
         self.assertIn("send_file", tool_names)
 

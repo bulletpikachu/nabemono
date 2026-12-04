@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import aiohttp
 
 from src.config import (
-    AUTONOMY_ALLOWED_TOOLS,
+    AUTONOMY_ALLOWED_TOOLS_OVERRIDE,
     RESPONSE_API_KEY,
     RESPONSE_API_URL,
     RESPONSE_FALLBACK_MESSAGE,
@@ -17,12 +17,9 @@ from src.config import (
 )
 from src import vision
 from src.message_splitter import split_reply
-from src.tools import execute_tool_call
+from src.tools import execute_tool_call, registry
 from src.prompts import build_prompt, message_to_turn
 
-
-with open("src/tools.json", "r", encoding="utf-8") as f:
-    tools = json.load(f)
 
 MAX_TOOL_ROUNDS = RESPONSE_MAX_TOOL_ROUNDS
 # One retry for a busy upstream (the bridge answers 503 with Retry-After when
@@ -96,28 +93,22 @@ def _print_thought_summary(message):
         print()
 
 
-# Tools left out in native image mode, where the model sees images itself.
-NATIVE_MODE_EXCLUDED_TOOLS = {"inspect_image"}
+# Derived from the unified tool registry.
+NATIVE_MODE_EXCLUDED_TOOLS = registry.native_excluded_names()
 # Side-effecting or externally visible tools: once one starts, the turn has
 # crossed the point of no return and can no longer be cancelled by an interrupt.
-COMMITTING_TOOLS = frozenset({"interim_message", "reminder", "cancel_reminder", "send_file"})
+COMMITTING_TOOLS = registry.committing_names()
+# Tools allowed when joining a conversation uninvited (env override takes precedence).
+AUTONOMY_ALLOWED_TOOLS = (
+    set(AUTONOMY_ALLOWED_TOOLS_OVERRIDE)
+    if AUTONOMY_ALLOWED_TOOLS_OVERRIDE is not None
+    else set(registry.default_autonomy_allowed_names())
+)
 
 
 def _tool_definitions(allowed=None):
     """Tool definitions to offer. allowed, when given, limits them to those names."""
-    excluded = NATIVE_MODE_EXCLUDED_TOOLS if vision.native_mode() else set()
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": tool["name"],
-                "description": tool.get("description", ""),
-                "parameters": tool.get("parameters", {"type": "object"}),
-            },
-        }
-        for tool in tools
-        if tool["name"] not in excluded and (allowed is None or tool["name"] in allowed)
-    ]
+    return registry.definitions(allowed=allowed, native_vision=vision.native_mode())
 
 
 def _content_text(content):
@@ -431,7 +422,10 @@ async def _run_turn(
                     raise PermissionError(
                         f"{tool_call.name} isn't available when joining a conversation uninvited"
                     )
-                if on_commit and tool_call.name in COMMITTING_TOOLS:
+                if on_commit and (
+                    tool_call.name in COMMITTING_TOOLS
+                    or registry.is_committing(tool_call.name)
+                ):
                     on_commit()
                 function_response = await execute_tool_call(message, tool_call)
             except Exception as error:

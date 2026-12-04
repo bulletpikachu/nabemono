@@ -25,11 +25,7 @@ docker compose up -d --build
 
 Stop the bot with `docker compose down`. The `nabemono-data` volume retains
 affection state, analytics, reminders, encrypted Canvas connections and cached
-assignments, persona facts, cached Discord images, and the local Wikipedia ZIM.
-The first start downloads
-`wikipedia_en_all_mini` (about 12 GB) from Kiwix if it is not already present.
-Set `WIKIPEDIA_ZIM_PREFIX` to choose a different dump, such as
-`wikipedia_en_all_nopic`.
+assignments, persona facts, and cached Discord images.
 
 To also delete all persisted bot data, run:
 
@@ -91,7 +87,7 @@ to answer. Both are told to stay quiet by default.
   conversation it isn't part of, for example an unanswered question to the
   room? A yes needs `AUTONOMY_MIN_CONFIDENCE`. The reply is told it wasn't
   addressed (`prompts/autonomy_note.txt`), can use only `AUTONOMY_ALLOWED_TOOLS`
-  (search, Wikipedia, persona facts, channel history and image questions by
+  (search, persona facts, channel history and image questions by
   default), and doesn't change anyone's affection score.
 
 Every message restarts the join check's timer; a channel that never goes

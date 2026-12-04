@@ -23,6 +23,7 @@ from src.config import (
     VISIT_PAGE_MAX_CHARS,
     VISIT_PAGE_TIMEOUT,
 )
+from src.tool_registry import registry, tool
 
 SNIPPET_LIMIT = 300
 BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
@@ -34,6 +35,55 @@ BRAVE_FRESHNESS = {
 }
 
 
+@tool(
+    description=(
+        "Schedule a reminder for the user. Give either seconds (a delay from now) or at "
+        "(a clock time), optionally with one recurrence: repeat_seconds for a fixed interval, "
+        "or repeat_time for a daily/weekly clock time. With only repeat_time, the first reminder "
+        "fires at the next matching time. If the user names a clock time that has already passed "
+        "today, use tomorrow."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "reminder_message": {
+                "type": "string",
+                "description": "The message to send to the user when the reminder goes off",
+            },
+            "seconds": {
+                "type": "integer",
+                "description": "Delay from now in seconds, for requests like 'in 5 minutes' (300). Do not combine with at.",
+            },
+            "at": {
+                "type": "string",
+                "description": "ISO 8601 datetime for requests like 'at 5pm' or 'tomorrow at 9', e.g. 2026-09-23T17:00:00. A value without an offset is read in timezone. Do not combine with seconds.",
+            },
+            "repeat_seconds": {
+                "type": "integer",
+                "minimum": 60,
+                "description": "Repeat every N seconds after each reminder, for requests like 'every 30 minutes' (1800). Minimum 60. Do not combine with repeat_time.",
+            },
+            "repeat_time": {
+                "type": "string",
+                "description": "Local 24-hour HH:MM clock time to repeat at, for requests like 'every day at 9am' (09:00). Do not combine with repeat_seconds.",
+            },
+            "repeat_weekdays": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                },
+                "description": "Days that repeat_time applies to, for requests like 'every weekday'. Omit for every day. Only valid with repeat_time.",
+            },
+            "timezone": {
+                "type": "string",
+                "description": "IANA timezone for at and repeat_time, e.g. America/New_York. Defaults to America/Los_Angeles.",
+            },
+        },
+        "required": ["reminder_message"],
+    },
+    committing=True,
+)
 async def reminder(original_message, reminder_message, **schedule):
     print("[TOOL] reminder")
     from src.reminders import create_reminder
@@ -45,6 +95,13 @@ async def reminder(original_message, reminder_message, **schedule):
     )
 
 
+@tool(
+    description=(
+        "List the user's active reminders with their ids, messages, next fire times, "
+        "and repeat rules. Use this to find the id of a reminder the user wants to cancel."
+    ),
+    parameters={"type": "object", "properties": {}},
+)
 async def list_reminders(original_message):
     print("[TOOL] list_reminders")
     from src.reminders import list_reminders as list_user_reminders
@@ -52,6 +109,20 @@ async def list_reminders(original_message):
     return json.dumps(list_user_reminders(original_message), ensure_ascii=False)
 
 
+@tool(
+    description="Cancel one of the user's active reminders by id. Call list_reminders first if you don't know the id.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "reminder_id": {
+                "type": "integer",
+                "description": "The id of the reminder to cancel",
+            }
+        },
+        "required": ["reminder_id"],
+    },
+    committing=True,
+)
 async def cancel_reminder(original_message, reminder_id):
     print("[TOOL] cancel_reminder")
     from src.reminders import cancel_reminder as cancel_user_reminder
@@ -62,6 +133,24 @@ async def cancel_reminder(original_message, reminder_id):
     )
 
 
+@tool(
+    description=(
+        "List the requesting user's upcoming Canvas assignments and calendar events. "
+        "Use this when they ask what is due today, this week, or over the next several days. "
+        "The user must connect their private feed with /canvas connect first."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 30,
+                "description": "Optional number of calendar days to include. Omit to use the user's configured summary window.",
+            }
+        },
+    },
+)
 async def canvas_upcoming(original_message, days=None):
     print("[TOOL] canvas_upcoming")
     from src.canvas.service import canvas_service, upcoming_payload
@@ -73,6 +162,24 @@ async def canvas_upcoming(original_message, days=None):
     return json.dumps(upcoming_payload(result), ensure_ascii=False)
 
 
+@tool(
+    description=(
+        "Send a short Discord message to the user before continuing with other tools. "
+        "Use this to acknowledge a lookup or longer task, such as 'give me a second'. "
+        "Call this before other tools in the same turn. Do not use this for the final answer."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "message": {
+                "type": "string",
+                "description": "The short message to send immediately",
+            }
+        },
+        "required": ["message"],
+    },
+    committing=True,
+)
 async def interim_message(original_message, message):
     print("[TOOL] interim_message")
     text = (message or "").strip()
@@ -226,6 +333,41 @@ def format_channel_history(
     return summary
 
 
+@tool(
+    description=(
+        "Read or search recent messages in the current Discord channel. "
+        "Use this to read further back in context or find messages matching a query. "
+        "Cannot read other channels."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "Maximum number of matching messages to return (default 50)",
+            },
+            "query": {
+                "type": "string",
+                "description": "Optional case-insensitive search against message text and author names",
+            },
+            "before": {
+                "type": "string",
+                "description": "Optional ISO timestamp or Discord message ID. Only return messages older than this.",
+            },
+            "after": {
+                "type": "string",
+                "description": "Optional ISO timestamp or Discord message ID. Only return messages newer than this.",
+            },
+            "author": {
+                "type": "string",
+                "description": "Optional username or user ID to restrict results to one author",
+            },
+        },
+    },
+    autonomy_allowed=True,
+)
 async def read_channel_history(
     original_message,
     limit=None,
@@ -326,6 +468,36 @@ def build_docx_file(content):
     return buffer.getvalue()
 
 
+@tool(
+    description=(
+        "Create a .txt or .docx file from text and upload it to the current Discord channel. "
+        "Use this to deliver a summary or document as an attachment."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "filename": {
+                "type": "string",
+                "description": "The file name to use, without a path. The extension is set from format.",
+            },
+            "content": {
+                "type": "string",
+                "description": "The full text to put in the file",
+            },
+            "format": {
+                "type": "string",
+                "enum": ["txt", "docx"],
+                "description": "File format to create",
+            },
+            "caption": {
+                "type": "string",
+                "description": "Optional short message to send with the file",
+            },
+        },
+        "required": ["filename", "content", "format"],
+    },
+    committing=True,
+)
 async def send_file(original_message, filename, content, format="txt", caption=""):
     print("[TOOL] send_file")
     channel = getattr(original_message, "channel", None)
@@ -405,6 +577,25 @@ def format_search_results(payload, max_results=BRAVE_MAX_RESULTS):
     return summary
 
 
+@tool(
+    description="Search the web for current information using Brave Search",
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "The query to search for",
+            },
+            "time_range": {
+                "type": "string",
+                "enum": ["day", "week", "month", "year"],
+                "description": "Optional freshness window for search results",
+            },
+        },
+        "required": ["query"],
+    },
+    autonomy_allowed=True,
+)
 async def web_search(original_message, query, time_range=None):
     print("[TOOL] web_search")
     if not BRAVE_API_KEY:
@@ -563,6 +754,20 @@ def _page_text_from_body(body, content_type):
     return "", ""
 
 
+@tool(
+    description="Visit a web page and read its visible text. Use after web_search when a result's snippet is not enough.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "url": {
+                "type": "string",
+                "description": "The http or https URL to visit",
+            }
+        },
+        "required": ["url"],
+    },
+    autonomy_allowed=True,
+)
 async def visit_page(original_message, url):
     print("[TOOL] visit_page")
     url = _normalize_url(url)
@@ -598,24 +803,29 @@ async def visit_page(original_message, url):
     )
 
 
-
-async def wikipedia_search(original_message, query):
-    print("[TOOL] wikipedia_search")
-    from src.wikipedia import search_pages
-
-    return json.dumps(search_pages(query), ensure_ascii=False)
-
-
-async def wikipedia_page(original_message, title):
-    print("[TOOL] wikipedia_page")
-    from src.wikipedia import get_page
-
-    return json.dumps(get_page(title), ensure_ascii=False)
-
-
-
-
-
+@tool(
+    description=(
+        "Ask a vision model about the contents of an image from this channel's recent messages. "
+        "Images appear in messages as [imgN: description]; use this when that description doesn't "
+        "answer what the user is asking, such as reading small text, counting things, or checking a detail."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "image_id": {
+                "type": "string",
+                "description": "The image's id as shown in the message, such as 'img3'",
+            },
+            "question": {
+                "type": "string",
+                "description": "What to find out about the image, stated specifically",
+            },
+        },
+        "required": ["image_id", "question"],
+    },
+    autonomy_allowed=True,
+    exclude_in_native_vision=True,
+)
 async def inspect_image(original_message, image_id, question):
     print("[TOOL] inspect_image")
     from src import vision
@@ -644,6 +854,23 @@ async def inspect_image(original_message, image_id, question):
     )
 
 
+@tool(
+    description=(
+        "Search authoritative facts about your own biography, preferences, history, and identity. "
+        "Always use this before answering a personal question about yourself."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "A short description of the personal information to search for, such as 'favorite color' or 'age'",
+            }
+        },
+        "required": ["query"],
+    },
+    autonomy_allowed=True,
+)
 async def persona_search(original_message, query):
     print("[TOOL] persona_search")
     from src.persona.service import persona_store
@@ -671,23 +898,9 @@ async def persona_search(original_message, query):
     )
 
 
-# Map function names to implementations
-available_functions = {
-    "reminder": reminder,
-    "list_reminders": list_reminders,
-    "cancel_reminder": cancel_reminder,
-    "canvas_upcoming": canvas_upcoming,
-    "interim_message": interim_message,
-    "read_channel_history": read_channel_history,
-    "send_file": send_file,
-    "web_search": web_search,
-    "visit_page": visit_page,
-    "wikipedia_search": wikipedia_search,
-    "wikipedia_page": wikipedia_page,
-    "persona_search": persona_search,
-    "inspect_image": inspect_image,
-}
+# Backwards-compatible alias to the registry's mutable handler map.
+available_functions = registry.handlers
+
 
 async def execute_tool_call(original_message, tool_call):
-    function_to_call = available_functions[tool_call.name]
-    return await function_to_call(original_message, **(tool_call.arguments or {}))
+    return await registry.execute(original_message, tool_call)

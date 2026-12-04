@@ -7,7 +7,5 @@ __pycache__
 *.sqlite3
 *.jsonl
 *.csv
-*.zim
-*.zim.partial
 data
 .DS_Store

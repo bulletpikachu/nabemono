@@ -11,6 +11,4 @@ memory.sqlite3
 music_telemetry.sqlite3
 reminders.sqlite3
 response_analytics.jsonl
-*.zim
-*.zim.partial
 data/

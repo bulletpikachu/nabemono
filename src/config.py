@@ -30,12 +30,16 @@ AUTONOMY_REPLY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_REPLY_MIN_CONFIDENCE",
 AUTONOMY_REPLY_FOLLOWUP_MESSAGES = int(os.getenv("AUTONOMY_REPLY_FOLLOWUP_MESSAGES", "10"))
 # Detailed autonomy logging (same as running with --log-autonomy).
 AUTONOMY_LOG = (os.getenv("AUTONOMY_LOG") or "").strip().lower() in {"1", "true", "yes", "on"}
-AUTONOMY_ALLOWED_TOOLS = {
-    name for name in (
-        os.getenv("AUTONOMY_ALLOWED_TOOLS")
-        or "web_search,visit_page,wikipedia_search,wikipedia_page,persona_search,read_channel_history,inspect_image"
-    ).replace(" ", "").split(",") if name
-}
+# Optional comma-separated override of tools allowed when joining uninvited.
+# When unset, defaults come from each tool's autonomy_allowed flag in the registry.
+_raw_autonomy_tools = os.getenv("AUTONOMY_ALLOWED_TOOLS")
+AUTONOMY_ALLOWED_TOOLS_OVERRIDE = (
+    frozenset(
+        name for name in _raw_autonomy_tools.replace(" ", "").split(",") if name
+    )
+    if _raw_autonomy_tools is not None and _raw_autonomy_tools.strip()
+    else None
+)
 
 # Messages per channel kept in short-term memory and sent to the response model
 # (the autonomy decision model reads the same messages).
@@ -101,16 +105,6 @@ CHANNEL_HISTORY_MAX_SCAN = int(os.getenv("CHANNEL_HISTORY_MAX_SCAN", "1000"))
 CHANNEL_HISTORY_MAX_CHARS = int(os.getenv("CHANNEL_HISTORY_MAX_CHARS", "12000"))
 SEND_FILE_MAX_CHARS = int(os.getenv("SEND_FILE_MAX_CHARS", "100000"))
 
-WIKIPEDIA_DIR = os.getenv("WIKIPEDIA_DIR", "data/wikipedia")
-WIKIPEDIA_INDEX_URL = os.getenv(
-    "WIKIPEDIA_INDEX_URL",
-    "https://lb.download.kiwix.org/zim/wikipedia/",
-)
-WIKIPEDIA_ZIM_PREFIX = os.getenv("WIKIPEDIA_ZIM_PREFIX", "wikipedia_en_all_mini")
-WIKIPEDIA_MAX_RESULTS = int(os.getenv("WIKIPEDIA_MAX_RESULTS", "5"))
-WIKIPEDIA_MAX_CHARS = int(os.getenv("WIKIPEDIA_MAX_CHARS", "8000"))
-
-
 
 def parse_channel_ids(value):
     """CHANNEL_ID as a set of ints: one id, or several separated by commas."""
@@ -147,6 +141,12 @@ CANVAS_CACHE_SECONDS = int(os.getenv("CANVAS_CACHE_SECONDS", "300"))
 CANVAS_FETCH_TIMEOUT = float(os.getenv("CANVAS_FETCH_TIMEOUT", "20"))
 CANVAS_FETCH_MAX_BYTES = int(os.getenv("CANVAS_FETCH_MAX_BYTES", "2000000"))
 PERSONA_DB_PATH = os.getenv("PERSONA_DB_PATH", "data/persona.sqlite3")
+MESSAGE_INDEX_DB_PATH = os.getenv("MESSAGE_INDEX_DB_PATH", "data/message_index.sqlite3")
+MESSAGE_INDEX_AUTO_BACKFILL = (
+    os.getenv("MESSAGE_INDEX_AUTO_BACKFILL") or "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+MESSAGE_INDEX_BACKFILL_LIMIT = int(os.getenv("MESSAGE_INDEX_BACKFILL_LIMIT", "500"))
+MESSAGE_INDEX_BACKFILL_BATCH = int(os.getenv("MESSAGE_INDEX_BACKFILL_BATCH", "100"))
 PERSONA_DASHBOARD_PASSWORD = os.getenv(
     "PERSONA_DASHBOARD_PASSWORD",
     "",
