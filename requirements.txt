@@ -4,6 +4,7 @@ google-genai==3.6.1
 requests==2.34.2
 python-dotenv==1.2.2
 python-docx
+pypdf
 tzdata
 icalendar
 cryptography

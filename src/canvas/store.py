@@ -119,10 +119,17 @@ class CanvasStore:
                         url TEXT,
                         course TEXT,
                         kind TEXT NOT NULL,
+                        description TEXT,
                         PRIMARY KEY (user_id, uid)
                     )
                     """
                 )
+                columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(canvas_events)").fetchall()
+                }
+                if "description" not in columns:
+                    connection.execute("ALTER TABLE canvas_events ADD COLUMN description TEXT")
                 connection.execute(
                     """
                     CREATE INDEX IF NOT EXISTS idx_canvas_due
@@ -165,6 +172,7 @@ class CanvasStore:
 
     @staticmethod
     def _event_from_row(row: sqlite3.Row) -> CanvasEvent:
+        description = row["description"] if "description" in row.keys() else None
         return CanvasEvent(
             uid=row["uid"],
             title=row["title"],
@@ -174,6 +182,7 @@ class CanvasStore:
             url=row["url"],
             course=row["course"],
             kind=row["kind"],
+            description=description,
         )
 
     def upsert_connection(
@@ -256,6 +265,16 @@ class CanvasStore:
             ).fetchone()
         return self._connection_from_row(row) if row else None
 
+    def get_timezone(self, user_id: int) -> str | None:
+        """Return the user's configured Canvas timezone without decrypting the feed URL."""
+        self._ensure_db()
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT timezone FROM canvas_connections WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        return str(row["timezone"]) if row and row["timezone"] else None
+
     def due(self, now: datetime | None = None) -> list[CanvasConnection]:
         self._ensure_db()
         now = now or _utcnow()
@@ -295,8 +314,8 @@ class CanvasStore:
                 """
                 INSERT INTO canvas_events (
                     user_id, uid, title, due_at, due_date, all_day,
-                    url, course, kind
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    url, course, kind, description
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -309,6 +328,7 @@ class CanvasStore:
                         event.url,
                         event.course,
                         event.kind,
+                        event.description,
                     )
                     for event in events
                 ],

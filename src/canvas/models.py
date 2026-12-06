@@ -15,6 +15,7 @@ class CanvasEvent:
     url: str | None = None
     course: str | None = None
     kind: str = "event"
+    description: str | None = None
 
     def local_date(self, zone: ZoneInfo) -> date:
         if self.due_date is not None:

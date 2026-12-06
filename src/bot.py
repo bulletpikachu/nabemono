@@ -58,6 +58,9 @@ class NabemonoBot(commands.Bot):
                 await self._backfill_task
             except asyncio.CancelledError:
                 pass
+        from src.http_client import close_http_session
+
+        await close_http_session()
         await turn_coordinator.close()
         await canvas_scheduler.close()
         await self.web.close()

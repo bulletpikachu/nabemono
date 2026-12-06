@@ -88,9 +88,9 @@ staying quiet.
   `AUTONOMY_QUIET_SECONDS` of quiet (15 by default) to decide whether nabemono
   should join a conversation it isn't part of (e.g., an unanswered question to
   the room). Passing `AUTONOMY_MIN_CONFIDENCE` triggers a reply using
-  `prompts/autonomy_note.txt`, restricted to `AUTONOMY_ALLOWED_TOOLS` (search,
-  persona facts, channel history, and image inspection by default), without
-  changing affection scores.
+  `prompts/autonomy_note.txt`, restricted to read-only tools marked
+  `autonomy_allowed=True` (web search/browsing, Discord search/history/context,
+  persona facts, and image inspection), without changing affection scores.
 
 Every new message restarts the join check timer; a channel that never goes quiet
 is still checked after `AUTONOMY_MAX_WAIT_SECONDS`. Neither check replies if a

@@ -332,6 +332,7 @@ def message_to_turn(message, attach_ids=None):
     image blocks; any other image becomes a marker the inspect_image tool takes.
     """
     images = getattr(message, "images", [])
+    files = getattr(message, "files", None) or []
     saved_steps = [
         step for step in (message.steps_dump or []) if step.get("type") != "user_input"
     ]
@@ -347,6 +348,11 @@ def message_to_turn(message, attach_ids=None):
         placeholders.append(vision.native_placeholder(image, attached=block is not None))
         if block is not None:
             blocks.append(block)
+    if files:
+        from src import attachments as attachment_registry
+
+        for stored_file in files:
+            placeholders.append(attachment_registry.file_placeholder(stored_file))
     if placeholders:
         text = "\n".join([text, *placeholders])
 

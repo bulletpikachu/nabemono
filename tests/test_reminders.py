@@ -13,6 +13,8 @@ from src.reminders import (
     build_schedule,
     cancel_reminder,
     create_reminder,
+    default_timezone_for_user,
+    edit_reminder,
     list_reminders,
 )
 
@@ -213,6 +215,135 @@ class StoreTests(StoreTestCase):
         self.scheduler.wake = Mock()
         self.create(seconds=5)
         self.scheduler.wake.assert_called_once()
+
+    def test_edit_reminder_supports_rename_snooze_reschedule_and_clear_repeat(self):
+        payload = self.create(seconds=60, repeat_seconds=3600)
+        rid = payload["id"]
+
+        # Snooze pushes fire time forward and keeps recurrence.
+        snoozed = edit_reminder(
+            make_message(),
+            rid,
+            snooze_seconds=600,
+            store=self.store,
+            scheduler=self.scheduler,
+            now=NOW,
+        )
+        self.assertEqual("updated", snoozed["status"])
+        self.assertEqual(NOW + timedelta(seconds=660), self.store.get(rid).next_fire_at)
+        self.assertEqual(3600, self.store.get(rid).repeat_seconds)
+
+        # Rename and clear recurrence.
+        renamed = edit_reminder(
+            make_message(),
+            rid,
+            reminder_message="stretch legs",
+            clear_repeat=True,
+            store=self.store,
+            scheduler=self.scheduler,
+            now=NOW,
+        )
+        self.assertEqual("stretch legs", renamed["message"])
+        self.assertIsNone(renamed["repeat"])
+        self.assertIsNone(self.store.get(rid).repeat_seconds)
+
+        # Other user cannot edit.
+        with self.assertRaises(ReminderError):
+            edit_reminder(
+                make_message(user_id=2),
+                rid,
+                reminder_message="hijack",
+                store=self.store,
+                scheduler=self.scheduler,
+                now=NOW,
+            )
+
+    def test_default_timezone_falls_back_to_canvas_user_timezone(self):
+        from contextlib import closing
+        import sqlite3
+
+        canvas_db = self.db_path.parent / "canvas.sqlite3"
+        with closing(sqlite3.connect(canvas_db)) as conn, conn:
+            conn.execute(
+                "CREATE TABLE canvas_connections (user_id INTEGER PRIMARY KEY, timezone TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO canvas_connections (user_id, timezone) VALUES (1, 'America/New_York')"
+            )
+
+        self.assertEqual(
+            "America/New_York",
+            default_timezone_for_user(1, canvas_db_path=canvas_db),
+        )
+        self.assertEqual(
+            "America/Los_Angeles",
+            default_timezone_for_user(999, canvas_db_path=canvas_db),
+        )
+
+
+class ConsolidatedRemindersToolTests(StoreTestCase, unittest.IsolatedAsyncioTestCase):
+    async def test_reminders_tool_create_list_edit_cancel(self):
+        import json
+        from unittest.mock import patch
+        from src.tools import execute_tool_call
+
+        msg = make_message()
+        with (
+            patch("src.reminders.reminder_store", self.store),
+            patch("src.reminders.reminder_scheduler", self.scheduler),
+            patch("builtins.print"),
+        ):
+            created = json.loads(
+                await execute_tool_call(
+                    msg,
+                    SimpleNamespace(
+                        name="reminders",
+                        arguments={
+                            "action": "create",
+                            "reminder_message": "stand up",
+                            "seconds": 300,
+                        },
+                    ),
+                )
+            )
+            self.assertEqual("scheduled", created["status"])
+            rid = created["id"]
+
+            listed = json.loads(
+                await execute_tool_call(
+                    msg,
+                    SimpleNamespace(name="reminders", arguments={"action": "list"}),
+                )
+            )
+            self.assertEqual(1, len(listed["reminders"]))
+
+            edited = json.loads(
+                await execute_tool_call(
+                    msg,
+                    SimpleNamespace(
+                        name="reminders",
+                        arguments={
+                            "action": "edit",
+                            "reminder_id": rid,
+                            "reminder_message": "walk around",
+                            "snooze_seconds": 120,
+                        },
+                    ),
+                )
+            )
+            self.assertEqual("updated", edited["status"])
+            self.assertEqual("walk around", edited["message"])
+
+            cancelled = json.loads(
+                await execute_tool_call(
+                    msg,
+                    SimpleNamespace(
+                        name="reminders",
+                        arguments={"action": "cancel", "reminder_id": rid},
+                    ),
+                )
+            )
+            self.assertEqual("cancelled", cancelled["status"])
 
 
 class SchedulerTests(StoreTestCase, unittest.IsolatedAsyncioTestCase):

@@ -1081,6 +1081,40 @@ class MessageIndexStore:
             ).fetchone()
         return self._row_to_record(row) if row is not None else None
 
+    def find_author_id_by_name(
+        self,
+        name: str,
+        *,
+        guild_id: int | None = None,
+    ) -> int | None:
+        """Resolve a username/display name to a known author_id from indexed messages."""
+        needle = (name or "").strip()
+        if not needle:
+            return None
+        self._ensure_db()
+        params: list[Any] = [needle, needle, needle]
+        guild_clause = ""
+        if guild_id is not None:
+            guild_clause = "AND guild_id = ?"
+            params.append(int(guild_id))
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                f"""
+                SELECT author_id
+                FROM messages
+                WHERE (
+                    lower(author_name) = lower(?)
+                    OR lower(author_display_name) = lower(?)
+                    OR lower(author_global_name) = lower(?)
+                )
+                {guild_clause}
+                ORDER BY created_at DESC, message_id DESC
+                LIMIT 1
+                """,
+                params,
+            ).fetchone()
+        return int(row["author_id"]) if row is not None else None
+
     def search(
         self,
         *,

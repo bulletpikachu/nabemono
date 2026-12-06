@@ -35,6 +35,7 @@ class StoredMessage:
         created_at,
         mentions,
         images=None,
+        files=None,
         steps_dump=None,
         reply_context=None,
     ):
@@ -46,6 +47,7 @@ class StoredMessage:
         self.created_at = created_at
         self.mentions = mentions
         self.images = images or []
+        self.files = files or []
         # The line describing the message this one replies to, if any
         # (src.prompts.reply_context_text). Kept so later prompts still show it.
         self.reply_context = reply_context
@@ -85,7 +87,7 @@ class MemoryManager:
             self._messages[channel_id] = deque(maxlen=self.max_messages)
         channel_messages = self._messages.get(channel_id)
         if channel_messages and len(channel_messages) == self.max_messages:
-            self._delete_cached_images(channel_messages[0])
+            self._release_cached_attachments(channel_messages[0])
 
         stored_message = await self._to_stored_message(message)
         channel_messages.append(stored_message)
@@ -95,7 +97,27 @@ class MemoryManager:
             return message
         stored_message = StoredMessage.from_discord(message)
         stored_message.images = await self._cache_images(message)
+        stored_message.files = self._register_files(message)
         return stored_message
+
+    def _register_files(self, message):
+        from src import attachments as attachment_registry
+
+        files = []
+        for attachment in getattr(message, "attachments", None) or []:
+            content_type = getattr(attachment, "content_type", None) or ""
+            if content_type.startswith("image/"):
+                continue
+            stored_file = attachment_registry.StoredFile(
+                attachment_id=getattr(attachment, "id", None),
+                filename=getattr(attachment, "filename", "") or "attachment",
+                content_type=content_type,
+                size=getattr(attachment, "size", 0) or 0,
+                attachment=attachment,
+            )
+            attachment_registry.register(stored_file, message.channel.id)
+            files.append(stored_file)
+        return files
 
     async def _cache_images(self, message):
         images = []
@@ -136,6 +158,14 @@ class MemoryManager:
             f"{message.channel.id}-{message.id}-"
             f"{getattr(attachment, 'id', 'unknown')}{suffix}"
         )
+
+    def _release_cached_attachments(self, message):
+        self._delete_cached_images(message)
+        for stored_file in getattr(message, "files", None) or []:
+            if getattr(stored_file, "file_id", None):
+                from src import attachments as attachment_registry
+
+                attachment_registry.unregister(stored_file)
 
     def _delete_cached_images(self, message):
         for image in getattr(message, "images", []):
@@ -185,7 +215,7 @@ class MemoryManager:
     def pop(self, channel_id):
         if self._messages.get(channel_id):
             message = self._messages.get(channel_id, deque(maxlen=self.max_messages)).pop()
-            self._delete_cached_images(message)
+            self._release_cached_attachments(message)
             return message
         return None
 
@@ -193,7 +223,7 @@ class MemoryManager:
     def clear(self):
         for messages in self._messages.values():
             for message in messages:
-                self._delete_cached_images(message)
+                self._release_cached_attachments(message)
         self._messages.clear()
 
     def __len__(self):

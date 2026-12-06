@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 
-from src.config import REMINDERS_DB_PATH, REMINDERS_MAX_PER_USER
+from src.config import CANVAS_DB_PATH, REMINDERS_DB_PATH, REMINDERS_MAX_PER_USER
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,27 @@ class ReminderError(ValueError):
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def default_timezone_for_user(
+    user_id: int,
+    *,
+    canvas_db_path: str | Path | None = None,
+) -> str:
+    """Return the user's configured Canvas timezone if set, else DEFAULT_TIMEZONE."""
+    db_file = Path(canvas_db_path or CANVAS_DB_PATH)
+    if db_file.exists():
+        try:
+            with closing(sqlite3.connect(db_file)) as connection:
+                row = connection.execute(
+                    "SELECT timezone FROM canvas_connections WHERE user_id = ?",
+                    (int(user_id),),
+                ).fetchone()
+            if row and row[0]:
+                return _load_zone(str(row[0])).key
+        except (sqlite3.Error, ReminderError, ValueError):
+            pass
+    return DEFAULT_TIMEZONE
 
 
 def _load_zone(name: str | None) -> ZoneInfo:
@@ -383,6 +404,46 @@ class ReminderStore:
                 (next_fire_at.timestamp(), reminder_id),
             )
 
+    def update(
+        self,
+        reminder_id: int,
+        user_id: int,
+        *,
+        message: str,
+        timezone_name: str,
+        next_fire_at: datetime,
+        repeat_seconds: int | None,
+        repeat_time: str | None,
+        repeat_weekdays: tuple[str, ...],
+    ) -> Reminder | None:
+        self._ensure_db()
+        with self._write_lock, closing(self._connect()) as connection, connection:
+            cursor = connection.execute(
+                """
+                UPDATE reminders
+                SET message = ?, timezone = ?, next_fire_at = ?,
+                    repeat_seconds = ?, repeat_time = ?, repeat_weekdays = ?
+                WHERE id = ? AND user_id = ? AND status = 'active'
+                """,
+                (
+                    message,
+                    timezone_name,
+                    next_fire_at.timestamp(),
+                    repeat_seconds,
+                    repeat_time,
+                    ",".join(repeat_weekdays),
+                    reminder_id,
+                    user_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT * FROM reminders WHERE id = ?",
+                (reminder_id,),
+            ).fetchone()
+        return self._from_row(row) if row else None
+
     def _set_status(
         self,
         reminder_id: int,
@@ -519,6 +580,11 @@ def create_reminder(
     text = (reminder_message or "").strip()
     if not text:
         raise ReminderError("reminder_message must not be empty")
+    effective_timezone = (
+        timezone
+        if timezone is not None and str(timezone).strip()
+        else default_timezone_for_user(original_message.author.id)
+    )
     schedule = build_schedule(
         now=now,
         seconds=seconds,
@@ -526,7 +592,7 @@ def create_reminder(
         repeat_seconds=repeat_seconds,
         repeat_time=repeat_time,
         repeat_weekdays=repeat_weekdays,
-        timezone_name=timezone,
+        timezone_name=effective_timezone,
     )
     from_guild = getattr(original_message, "guild", None) is not None
     reminder = store.create(
@@ -560,3 +626,143 @@ def cancel_reminder(
         raise ReminderError(f"you have no active reminder with id {reminder_id}")
     scheduler.wake()
     return {"status": "cancelled", "reminder_id": int(reminder_id)}
+
+
+def edit_reminder(
+    original_message,
+    reminder_id: int,
+    *,
+    reminder_message: str | None = None,
+    seconds: int | None = None,
+    snooze_seconds: int | None = None,
+    at: str | None = None,
+    repeat_seconds: int | None = None,
+    repeat_time: str | None = None,
+    repeat_weekdays=None,
+    clear_repeat: bool = False,
+    timezone: str | None = None,
+    store: ReminderStore | None = None,
+    scheduler: ReminderScheduler | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Update an active reminder's text, fire time (or snooze), recurrence, or timezone."""
+    store = store or reminder_store
+    scheduler = scheduler or reminder_scheduler
+    now = now or _utcnow()
+
+    existing = store.get(int(reminder_id))
+    if (
+        existing is None
+        or existing.user_id != original_message.author.id
+        or existing.status != "active"
+    ):
+        raise ReminderError(f"you have no active reminder with id {reminder_id}")
+
+    has_change = any(
+        value is not None
+        for value in (
+            reminder_message,
+            seconds,
+            snooze_seconds,
+            at,
+            repeat_seconds,
+            repeat_time,
+            repeat_weekdays,
+            timezone,
+        )
+    ) or bool(clear_repeat)
+    if not has_change:
+        raise ReminderError("provide at least one field to update on the reminder")
+
+    if snooze_seconds is not None:
+        if seconds is not None or at is not None:
+            raise ReminderError("do not combine snooze_seconds with seconds or at")
+        snooze_int = int(snooze_seconds)
+        if snooze_int < 1:
+            raise ReminderError("snooze_seconds must be at least 1")
+
+    if clear_repeat and (
+        repeat_seconds is not None or repeat_time is not None or repeat_weekdays is not None
+    ):
+        raise ReminderError("do not combine clear_repeat with repeat_seconds, repeat_time, or repeat_weekdays")
+
+    new_message = existing.message
+    if reminder_message is not None:
+        text = reminder_message.strip()
+        if not text:
+            raise ReminderError("reminder_message must not be empty")
+        new_message = text[:MAX_MESSAGE_CHARS]
+
+    new_tz = _load_zone(timezone).key if timezone is not None and str(timezone).strip() else existing.timezone
+
+    # Resolve recurrence fields.
+    if clear_repeat:
+        new_repeat_seconds = None
+        new_repeat_time = None
+        new_repeat_weekdays: tuple[str, ...] = ()
+    elif repeat_seconds is not None:
+        if repeat_time is not None or repeat_weekdays is not None:
+            raise ReminderError("give either repeat_seconds or repeat_time, not both")
+        rs = int(repeat_seconds)
+        if rs < MIN_REPEAT_SECONDS:
+            raise ReminderError(f"repeat_seconds must be at least {MIN_REPEAT_SECONDS}")
+        new_repeat_seconds = rs
+        new_repeat_time = None
+        new_repeat_weekdays = ()
+    elif repeat_time is not None or repeat_weekdays is not None:
+        target_time = repeat_time if repeat_time is not None else existing.repeat_time
+        if not target_time:
+            raise ReminderError("repeat_weekdays only works with repeat_time")
+        clock = _parse_repeat_time(target_time)
+        new_repeat_time = f"{clock.hour:02d}:{clock.minute:02d}"
+        new_repeat_weekdays = (
+            _normalize_weekdays(repeat_weekdays)
+            if repeat_weekdays is not None
+            else existing.repeat_weekdays
+        )
+        new_repeat_seconds = None
+    else:
+        new_repeat_seconds = existing.repeat_seconds
+        new_repeat_time = existing.repeat_time
+        new_repeat_weekdays = existing.repeat_weekdays
+
+    # Resolve next fire time.
+    if snooze_seconds is not None:
+        base = max(now, existing.next_fire_at)
+        new_next_fire = base + timedelta(seconds=int(snooze_seconds))
+    elif seconds is not None or at is not None:
+        schedule = build_schedule(
+            now=now,
+            seconds=seconds,
+            at=at,
+            repeat_seconds=new_repeat_seconds,
+            repeat_time=new_repeat_time,
+            repeat_weekdays=new_repeat_weekdays or None,
+            timezone_name=new_tz,
+        )
+        new_next_fire = schedule.first_fire_at
+    elif repeat_time is not None or repeat_weekdays is not None or (
+        timezone is not None and new_repeat_time is not None
+    ):
+        new_next_fire = next_calendar_fire(
+            now, new_repeat_time, new_repeat_weekdays, _load_zone(new_tz)
+        )
+    elif repeat_seconds is not None:
+        new_next_fire = now + timedelta(seconds=new_repeat_seconds)
+    else:
+        new_next_fire = existing.next_fire_at
+
+    updated = store.update(
+        int(reminder_id),
+        original_message.author.id,
+        message=new_message,
+        timezone_name=new_tz,
+        next_fire_at=new_next_fire,
+        repeat_seconds=new_repeat_seconds,
+        repeat_time=new_repeat_time,
+        repeat_weekdays=new_repeat_weekdays,
+    )
+    if updated is None:
+        raise ReminderError(f"you have no active reminder with id {reminder_id}")
+    scheduler.wake()
+    return {"status": "updated", **updated.to_payload()}

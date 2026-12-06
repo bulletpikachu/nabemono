@@ -138,12 +138,16 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
 
         tool_definitions = _tool_definitions()
         tool_names = [tool["function"]["name"] for tool in tool_definitions]
-        self.assertIn("reminder", tool_names)
+        self.assertIn("reminders", tool_names)
+        self.assertIn("canvas_upcoming", tool_names)
+        self.assertIn("canvas_search", tool_names)
         self.assertIn("interim_message", tool_names)
         self.assertIn("web_search", tool_names)
         self.assertIn("visit_page", tool_names)
         self.assertIn("read_channel_history", tool_names)
         self.assertIn("send_file", tool_names)
+        self.assertIn("read_attachment", tool_names)
+        self.assertIn("calculate", tool_names)
 
     async def test_interim_message_is_collected_in_analytics(self):
         sent = SimpleNamespace(
@@ -408,7 +412,7 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         }]}}], "usage": {}}
         committing_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{
             "id": "c2", "type": "function",
-            "function": {"name": "reminder", "arguments": json.dumps({"reminder_message": "rice", "seconds": 60})},
+            "function": {"name": "reminders", "arguments": json.dumps({"action": "create", "reminder_message": "rice", "seconds": 60})},
         }]}}], "usage": {}}
         final_round = {"choices": [{"message": {"role": "assistant", "content": "set."}}], "usage": {}}
 
@@ -427,10 +431,10 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         ):
             await get_response(message, memory=memory, on_commit=lambda: events.append(("commit", None)))
 
-        # web_search runs before commit; reminder triggers commit right before executing.
+        # web_search runs before commit; reminders(create) triggers commit right before executing.
         self.assertEqual(("exec", "web_search"), events[0])
         self.assertEqual(("commit", None), events[1])
-        self.assertEqual(("exec", "reminder"), events[2])
+        self.assertEqual(("exec", "reminders"), events[2])
 
     async def test_anchor_message_stores_steps_while_owner_message_runs_tools(self):
         owner = SimpleNamespace(
@@ -449,7 +453,7 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
 
         tool_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{
             "id": "c1", "type": "function",
-            "function": {"name": "reminder", "arguments": json.dumps({"reminder_message": "x", "seconds": 300})},
+            "function": {"name": "reminders", "arguments": json.dumps({"action": "create", "reminder_message": "x", "seconds": 300})},
         }]}}], "usage": {}}
         final_round = {"choices": [{"message": {"role": "assistant", "content": "ok."}}], "usage": {}}
         tool_authors = []
@@ -471,6 +475,85 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         stored_owner, stored_anchor = memory.get_messages(10)
         self.assertEqual([], stored_owner.steps_dump)
         self.assertTrue(any(step["type"] == "assistant_message" for step in stored_anchor.steps_dump))
+
+    async def test_readonly_tool_batch_runs_in_parallel_and_preserves_order(self):
+        message = self.make_message()
+        memory = MemoryManager(max_messages=10)
+        await memory.add_message(message)
+
+        both_started = asyncio.Event()
+        started = []
+
+        async def slow_execute(msg, call):
+            started.append(call.name)
+            if len(started) == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=1.0)
+            return f"result:{call.id}"
+
+        batch_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": json.dumps({"query": "a"})}},
+            {"id": "c2", "type": "function", "function": {"name": "persona_search", "arguments": json.dumps({"query": "b"})}},
+        ]}}], "usage": {}}
+        final_round = {"choices": [{"message": {"role": "assistant", "content": "done."}}], "usage": {}}
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch("src.response._request_completion", new=AsyncMock(side_effect=[batch_round, final_round])),
+            patch("src.response.execute_tool_call", new=slow_execute),
+            patch("builtins.print"),
+        ):
+            output, analytics = await get_response(message, memory=memory)
+
+        self.assertEqual(["done"], output)
+        self.assertEqual(["result:c1", "result:c2"], [r["result"] for r in analytics["tool_results"]])
+
+    async def test_malformed_json_arguments_return_validation_error(self):
+        message = self.make_message()
+        bad_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "reminders", "arguments": "{not-valid-json"}},
+        ]}}], "usage": {}}
+        final_round = {"choices": [{"message": {"role": "assistant", "content": "fixed."}}], "usage": {}}
+        committed = []
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch("src.response._request_completion", new=AsyncMock(side_effect=[bad_round, final_round])),
+            patch("builtins.print"),
+        ):
+            output, analytics = await get_response(message, on_commit=lambda: committed.append(True))
+
+        self.assertEqual(["fixed"], output)
+        err_payload = json.loads(analytics["tool_results"][0]["result"])
+        self.assertIn("malformed JSON", err_payload["error"])
+        self.assertIn("invalid arguments for reminders", err_payload["note"])
+        self.assertNotIn("another URL", err_payload["note"])
+
+    async def test_interim_message_does_not_commit_and_deletes_on_cancel(self):
+        sent = SimpleNamespace(
+            id=555,
+            channel=SimpleNamespace(id=10),
+            created_at=datetime(2026, 1, 1, 0, 0, 1, tzinfo=timezone.utc),
+            delete=AsyncMock(),
+        )
+        message = self.make_message()
+        message.channel.send = AsyncMock(return_value=sent)
+        committed = []
+
+        interim_round = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "interim_message", "arguments": json.dumps({"message": "hold on"})}},
+        ]}}], "usage": {}}
+
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch("src.response._request_completion", new=AsyncMock(side_effect=[interim_round, asyncio.CancelledError()])),
+            patch("builtins.print"),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await get_response(message, on_commit=lambda: committed.append(True))
+
+        self.assertEqual([], committed)
+        sent.delete.assert_awaited_once()
 
 
 class RequestCompletionTests(unittest.IsolatedAsyncioTestCase):

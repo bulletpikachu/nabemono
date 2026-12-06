@@ -554,7 +554,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_autonomous_reply_limits_tools_and_marks_the_prompt(self):
         call = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{
             "id": "c1", "type": "function",
-            "function": {"name": "reminder", "arguments": json.dumps({"reminder_message": "x", "seconds": 5})},
+            "function": {"name": "reminders", "arguments": json.dumps({"action": "create", "reminder_message": "x", "seconds": 5})},
         }]}}], "usage": {}}
         done = {"choices": [{"message": {"role": "assistant", "content": "try ichiran."}}], "usage": {}}
         request = AsyncMock(side_effect=[call, done])

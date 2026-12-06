@@ -224,6 +224,36 @@ class ShortTermMemoryTests(unittest.IsolatedAsyncioTestCase):
             memory.get_messages(discord_message.channel.id)[0].steps_dump,
         )
 
+    async def test_registers_non_image_attachments_in_prompts_and_unregisters_on_eviction(self):
+        from src import attachments as attachment_registry
+        from src.prompts import message_to_turn
+
+        with TemporaryDirectory() as cache_dir:
+            memory = MemoryManager(max_messages=1, image_cache_dir=cache_dir)
+            doc = FakeAttachment(
+                id=301,
+                filename="notes.md",
+                content_type="text/markdown",
+                data=b"# hello",
+            )
+            first = self.make_discord_message(id=100, attachments=[doc])
+            await memory.add_message(first)
+
+            stored = memory.get_messages(10)[0]
+            self.assertEqual(1, len(stored.files))
+            file_id = stored.files[0].file_id
+            self.assertIsNotNone(attachment_registry.get_file(file_id))
+            # Image cache dir stays clean (files are read lazily, not dumped into image cache)
+            self.assertEqual([], list(Path(cache_dir).iterdir()))
+
+            turn = message_to_turn(stored)
+            rendered = turn[0]["content"][0]["text"]
+            self.assertIn(f"[{file_id}: notes.md (7 B)]", rendered)
+
+            # Eviction unregisters the file from the registry.
+            await memory.add_message(self.make_discord_message(id=101))
+            self.assertIsNone(attachment_registry.get_file(file_id))
+
 
 if __name__ == "__main__":
     unittest.main()

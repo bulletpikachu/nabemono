@@ -6,10 +6,126 @@ from typing import Any
 
 
 ToolHandler = Callable[..., Awaitable[str]]
+CommittingCheck = Callable[[dict[str, Any]], bool]
+
+
+class ToolValidationError(ValueError):
+    """Raised when LLM-supplied tool arguments do not match the tool's JSON schema."""
 
 
 def _default_parameters() -> dict[str, Any]:
     return {"type": "object", "properties": {}}
+
+
+def _validate_value(
+    tool_name: str,
+    key: str,
+    value: Any,
+    schema: dict[str, Any],
+) -> Any:
+    if value is None:
+        return None
+
+    expected_type = schema.get("type")
+    if expected_type == "string":
+        if not isinstance(value, str):
+            raise ToolValidationError(f"{tool_name}: parameter {key!r} must be a string")
+    elif expected_type == "integer":
+        if isinstance(value, bool) or not isinstance(value, int):
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            else:
+                raise ToolValidationError(
+                    f"{tool_name}: parameter {key!r} must be an integer"
+                )
+    elif expected_type == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ToolValidationError(
+                f"{tool_name}: parameter {key!r} must be a number"
+            )
+    elif expected_type == "boolean":
+        if not isinstance(value, bool):
+            raise ToolValidationError(
+                f"{tool_name}: parameter {key!r} must be a boolean"
+            )
+    elif expected_type == "array":
+        if not isinstance(value, list):
+            raise ToolValidationError(
+                f"{tool_name}: parameter {key!r} must be an array"
+            )
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            value = [
+                _validate_value(tool_name, f"{key}[{idx}]", item, item_schema)
+                for idx, item in enumerate(value)
+            ]
+    elif expected_type == "object":
+        if not isinstance(value, dict):
+            raise ToolValidationError(
+                f"{tool_name}: parameter {key!r} must be an object"
+            )
+
+    enum_values = schema.get("enum")
+    if enum_values is not None and value not in enum_values:
+        allowed = ", ".join(repr(v) for v in enum_values)
+        raise ToolValidationError(
+            f"{tool_name}: parameter {key!r} must be one of {allowed} (got {value!r})"
+        )
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        minimum = schema.get("minimum")
+        maximum = schema.get("maximum")
+        if minimum is not None and value < minimum:
+            raise ToolValidationError(
+                f"{tool_name}: parameter {key!r} must be >= {minimum} (got {value})"
+            )
+        if maximum is not None and value > maximum:
+            raise ToolValidationError(
+                f"{tool_name}: parameter {key!r} must be <= {maximum} (got {value})"
+            )
+
+    return value
+
+
+def validate_arguments(spec: ToolSpec, arguments: Any) -> dict[str, Any]:
+    """Validate and normalize tool arguments against spec.parameters."""
+    if arguments is None:
+        args: dict[str, Any] = {}
+    elif isinstance(arguments, dict):
+        args = dict(arguments)
+    else:
+        raise ToolValidationError(
+            f"{spec.name}: arguments must be a JSON object, got {type(arguments).__name__}"
+        )
+
+    params = spec.parameters or {}
+    properties = params.get("properties") or {}
+    required = params.get("required") or []
+    allow_additional = params.get("additionalProperties", False)
+
+    if not allow_additional:
+        unknown = [key for key in args if key not in properties]
+        if unknown:
+            valid = ", ".join(sorted(properties.keys())) or "none"
+            raise ToolValidationError(
+                f"{spec.name}: unknown parameter(s) {', '.join(repr(k) for k in unknown)}; "
+                f"allowed: {valid}"
+            )
+
+    missing = [key for key in required if key not in args or args[key] is None]
+    if missing:
+        raise ToolValidationError(
+            f"{spec.name}: missing required parameter(s): {', '.join(missing)}"
+        )
+
+    validated: dict[str, Any] = {}
+    for key, value in args.items():
+        prop_schema = properties.get(key)
+        if isinstance(prop_schema, dict):
+            validated[key] = _validate_value(spec.name, key, value, prop_schema)
+        else:
+            validated[key] = value
+    return validated
 
 
 @dataclass(frozen=True)
@@ -21,8 +137,14 @@ class ToolSpec:
     handler: ToolHandler
     parameters: dict[str, Any] = field(default_factory=_default_parameters)
     committing: bool = False
+    committing_check: CommittingCheck | None = None
     autonomy_allowed: bool = False
     exclude_in_native_vision: bool = False
+
+    def is_committing_call(self, arguments: dict[str, Any] | None = None) -> bool:
+        if self.committing_check is not None:
+            return bool(self.committing_check(arguments or {}))
+        return self.committing
 
     def to_openai_schema(self) -> dict[str, Any]:
         return {
@@ -61,6 +183,7 @@ class ToolRegistry:
             handler=spec.handler,
             parameters=params,
             committing=bool(spec.committing),
+            committing_check=spec.committing_check,
             autonomy_allowed=bool(spec.autonomy_allowed),
             exclude_in_native_vision=bool(spec.exclude_in_native_vision),
         )
@@ -75,6 +198,7 @@ class ToolRegistry:
         description: str,
         parameters: dict[str, Any] | None = None,
         committing: bool = False,
+        committing_check: CommittingCheck | None = None,
         autonomy_allowed: bool = False,
         exclude_in_native_vision: bool = False,
     ) -> Callable[[ToolHandler], ToolHandler]:
@@ -88,6 +212,7 @@ class ToolRegistry:
                     handler=func,
                     parameters=parameters if parameters is not None else _default_parameters(),
                     committing=committing,
+                    committing_check=committing_check,
                     autonomy_allowed=autonomy_allowed,
                     exclude_in_native_vision=exclude_in_native_vision,
                 )
@@ -120,11 +245,23 @@ class ToolRegistry:
         ]
 
     def committing_names(self) -> frozenset[str]:
-        return frozenset(spec.name for spec in self._specs.values() if spec.committing)
+        return frozenset(
+            spec.name
+            for spec in self._specs.values()
+            if spec.committing or spec.committing_check is not None
+        )
 
-    def is_committing(self, name: str) -> bool:
+    def is_committing(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+    ) -> bool:
         spec = self._specs.get(name)
-        return bool(spec and spec.committing)
+        if spec is None:
+            return False
+        if arguments is None:
+            return bool(spec.committing or spec.committing_check is not None)
+        return spec.is_committing_call(arguments)
 
     def default_autonomy_allowed_names(self) -> frozenset[str]:
         return frozenset(
@@ -142,7 +279,10 @@ class ToolRegistry:
         handler = self.handlers.get(tool_call.name)
         if handler is None:
             raise KeyError(f"unknown tool: {tool_call.name}")
-        return await handler(original_message, **(tool_call.arguments or {}))
+        spec = self._specs.get(tool_call.name)
+        raw_args = tool_call.arguments
+        validated = validate_arguments(spec, raw_args) if spec is not None else (raw_args or {})
+        return await handler(original_message, **validated)
 
 
 registry = ToolRegistry()

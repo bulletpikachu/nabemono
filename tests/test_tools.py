@@ -79,20 +79,11 @@ class WebSearchToolTests(unittest.IsolatedAsyncioTestCase):
                 return False
 
         class FakeSession:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def get(self, url, headers=None, params=None):
+            def get(self, url, headers=None, params=None, timeout=None):
                 captured["url"] = url
                 captured["headers"] = headers
                 captured["params"] = params
                 return FakeResponse()
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                return False
 
         tool_call = SimpleNamespace(
             name="web_search",
@@ -100,8 +91,8 @@ class WebSearchToolTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch("src.tools.aiohttp.ClientSession", FakeSession),
-            patch("src.tools.BRAVE_API_KEY", "test-api-key"),
+            patch("src.tools.web.get_http_session", new=AsyncMock(return_value=FakeSession())),
+            patch("src.tools.web.BRAVE_API_KEY", "test-api-key"),
             patch("builtins.print"),
         ):
             result = await execute_tool_call(SimpleNamespace(), tool_call)
@@ -182,6 +173,7 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
             headers = {"Content-Type": "text/html; charset=utf-8"}
             charset = "utf-8"
             content = SimpleNamespace(read=read_body)
+            connection = None
 
             def raise_for_status(self):
                 pass
@@ -193,20 +185,11 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
                 return False
 
         class FakeSession:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def get(self, url, headers=None, allow_redirects=None):
+            def get(self, url, headers=None, allow_redirects=None, timeout=None):
                 captured["url"] = url
                 captured["headers"] = headers
                 captured["allow_redirects"] = allow_redirects
                 return FakeResponse()
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                return False
 
         tool_call = SimpleNamespace(
             name="visit_page",
@@ -214,14 +197,15 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch("src.tools.aiohttp.ClientSession", FakeSession),
+            patch("src.http_client.validate_public_url", new=AsyncMock(side_effect=lambda u, **kw: u)),
+            patch("src.http_client.get_http_session", new=AsyncMock(return_value=FakeSession())),
             patch("builtins.print"),
         ):
             result = await execute_tool_call(SimpleNamespace(), tool_call)
 
         payload = json.loads(result)
         self.assertEqual("https://example.com/article", captured["url"])
-        self.assertTrue(captured["allow_redirects"])
+        self.assertFalse(captured["allow_redirects"])
         self.assertEqual("News", payload["title"])
         self.assertEqual("Spain won.", payload["content"])
 
@@ -231,6 +215,7 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
             reason = "Forbidden"
             url = "https://usc.edu/academic-calendar/"
             headers = {"Content-Type": "text/html"}
+            connection = None
 
             def raise_for_status(self):
                 raise AssertionError("HTTP errors should be returned to the model")
@@ -242,17 +227,8 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
                 return False
 
         class FakeSession:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def get(self, url, headers=None, allow_redirects=None):
+            def get(self, url, headers=None, allow_redirects=None, timeout=None):
                 return FakeResponse()
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                return False
 
         tool_call = SimpleNamespace(
             name="visit_page",
@@ -260,7 +236,8 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
         )
 
         with (
-            patch("src.tools.aiohttp.ClientSession", FakeSession),
+            patch("src.http_client.validate_public_url", new=AsyncMock(side_effect=lambda u, **kw: u)),
+            patch("src.http_client.get_http_session", new=AsyncMock(return_value=FakeSession())),
             patch("builtins.print"),
         ):
             result = await execute_tool_call(SimpleNamespace(), tool_call)
@@ -278,6 +255,93 @@ class VisitPageToolTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(ValueError):
             await execute_tool_call(SimpleNamespace(), tool_call)
+
+    async def test_ssrf_blocks_private_loopback_tailscale_and_redirects(self):
+        for blocked in [
+            "http://127.0.0.1:8080/admin",
+            "http://localhost/secret",
+            "http://100.64.0.1:8080/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.1/",
+            "http://[::1]/",
+        ]:
+            with self.subTest(url=blocked), self.assertRaisesRegex(ValueError, "local or private"):
+                await execute_tool_call(
+                    SimpleNamespace(),
+                    SimpleNamespace(name="visit_page", arguments={"url": blocked}),
+                )
+
+        # Redirect to a private Tailscale/localhost IP must also be blocked.
+        class RedirectResponse:
+            status = 302
+            reason = "Found"
+            url = "https://public.example.com/go"
+            headers = {"Location": "http://100.64.0.5:8080/internal"}
+            connection = None
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeSession:
+            def get(self, url, headers=None, allow_redirects=None, timeout=None):
+                return RedirectResponse()
+
+        import socket
+        public_dns = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))]
+        with (
+            patch("src.http_client.socket.getaddrinfo", return_value=public_dns),
+            patch("src.http_client.get_http_session", new=AsyncMock(return_value=FakeSession())),
+            patch("builtins.print"),
+        ):
+            with self.assertRaisesRegex(ValueError, "local or private"):
+                await execute_tool_call(
+                    SimpleNamespace(),
+                    SimpleNamespace(name="visit_page", arguments={"url": "https://public.example.com/go"}),
+                )
+
+    async def test_visit_page_supports_pagination_and_pdf(self):
+        # Pagination via start_char
+        long_text = "A" * 50 + "B" * 50
+        first_page = format_page_contents("https://example.com", "Doc", long_text, max_chars=50, start_char=0)
+        self.assertTrue(first_page["truncated"])
+        self.assertEqual(50, first_page["next_start_char"])
+        self.assertEqual(100, first_page["total_chars"])
+        second_page = format_page_contents(
+            "https://example.com", "Doc", long_text, max_chars=50, start_char=first_page["next_start_char"]
+        )
+        self.assertNotIn("truncated", second_page)
+        self.assertEqual("B" * 50, second_page["content"])
+        self.assertEqual(50, second_page["start_char"])
+
+        # Minimal PDF body extraction
+        pdf_bytes = (
+            b"%PDF-1.4\n1 0 obj << /Title (Syllabus) >> endobj\n"
+            b"2 0 obj << >>\nstream\nBT (Final exam is Dec 18) Tj ET\nendstream\nendobj\n%%EOF"
+        )
+        with (
+            patch(
+                "src.tools.web.fetch_public_url",
+                new=AsyncMock(return_value=(
+                    "https://example.com/syllabus.pdf",
+                    200,
+                    "OK",
+                    {"Content-Type": "application/pdf"},
+                    None,
+                    pdf_bytes,
+                )),
+            ),
+            patch("builtins.print"),
+        ):
+            raw_out = await execute_tool_call(
+                SimpleNamespace(),
+                SimpleNamespace(name="visit_page", arguments={"url": "https://example.com/syllabus.pdf"}),
+            )
+        payload = json.loads(raw_out)
+        self.assertEqual("Syllabus", payload["title"])
+        self.assertIn("Final exam is Dec 18", payload["content"])
 
 
 class InterimMessageToolTests(unittest.IsolatedAsyncioTestCase):
@@ -489,6 +553,202 @@ class SendFileToolTests(unittest.IsolatedAsyncioTestCase):
                     arguments={"filename": "a.pdf", "content": "hi", "format": "pdf"},
                 ),
             )
+
+    async def test_sends_markdown_csv_and_json_files(self):
+        for fmt, body in [
+            ("md", "# Notes\n- item 1"),
+            ("csv", "a,b\n1,2"),
+            ("json", '{"ok": true}'),
+            ("py", "print('hi')"),
+        ]:
+            original_message = self.make_message()
+            with patch("builtins.print"):
+                result = await execute_tool_call(
+                    original_message,
+                    SimpleNamespace(
+                        name="send_file",
+                        arguments={"filename": "out", "content": body, "format": fmt},
+                    ),
+                )
+            payload = json.loads(result)
+            self.assertEqual(f"out.{fmt}", payload["filename"])
+            self.assertEqual(fmt, payload["format"])
+
+    def test_build_docx_renders_markdown_headings_lists_code_and_emphasis(self):
+        from src.tools.files import build_docx_file
+
+        recorded = []
+
+        class FakeRun:
+            def __init__(self, text):
+                self.text = text
+                self.bold = False
+                self.italic = False
+                self.font = SimpleNamespace(name=None)
+
+        class FakeParagraph:
+            def __init__(self, style=None):
+                self.style = style
+                self.runs = []
+
+            def add_run(self, text):
+                run = FakeRun(text)
+                self.runs.append(run)
+                return run
+
+        class FakeDocument:
+            def add_heading(self, text, level=1):
+                recorded.append(("heading", level, text))
+
+            def add_paragraph(self, text="", style=None):
+                para = FakeParagraph(style=style)
+                if text:
+                    para.add_run(text)
+                recorded.append(("para", style, para))
+                return para
+
+            def save(self, buf):
+                buf.write(b"PK-fake-docx")
+
+        md = (
+            "# Title\n\n"
+            "- **bold** and *italic* and `code`\n"
+            "1. numbered item\n"
+            "```python\n"
+            "x = 1\n"
+            "```\n"
+        )
+        with patch.dict("sys.modules", {"docx": SimpleNamespace(Document=FakeDocument)}):
+            out = build_docx_file(md)
+
+        self.assertEqual(b"PK-fake-docx", out)
+        self.assertEqual(("heading", 1, "Title"), recorded[0])
+        bullet_para = recorded[1][2]
+        self.assertEqual("List Bullet", recorded[1][1])
+        self.assertTrue(any(r.text == "bold" and r.bold for r in bullet_para.runs))
+        self.assertTrue(any(r.text == "italic" and r.italic for r in bullet_para.runs))
+        self.assertTrue(any(r.text == "code" and r.font.name == "Courier New" for r in bullet_para.runs))
+        self.assertEqual("List Number", recorded[2][1])
+        code_para = recorded[3][2]
+        self.assertEqual("x = 1", code_para.runs[0].text)
+        self.assertEqual("Courier New", code_para.runs[0].font.name)
+
+
+class ReadAttachmentToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reads_text_pdf_docx_and_enforces_channel_isolation(self):
+        import io
+        import zipfile
+        from src import attachments as attachment_registry
+
+        # Text attachment
+        text_file = attachment_registry.StoredFile(
+            attachment_id=1,
+            filename="homework.py",
+            content_type="text/x-python",
+            size=20,
+            data=b"def add(a, b):\n    return a + b\n",
+        )
+        attachment_registry.register(text_file, channel_id=10)
+        self.addCleanup(attachment_registry.unregister, text_file)
+
+        # Minimal DOCX zip (works even without python-docx installed)
+        docx_buf = io.BytesIO()
+        with zipfile.ZipFile(docx_buf, "w") as zf:
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body><w:p><w:r><w:t>Hello from docx</w:t></w:r></w:p></w:body></w:document>",
+            )
+        docx_file = attachment_registry.StoredFile(
+            attachment_id=2,
+            filename="report.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            size=len(docx_buf.getvalue()),
+            data=docx_buf.getvalue(),
+        )
+        attachment_registry.register(docx_file, channel_id=10)
+        self.addCleanup(attachment_registry.unregister, docx_file)
+
+        # Unsupported binary attachment
+        bin_file = attachment_registry.StoredFile(
+            attachment_id=3,
+            filename="archive.bin",
+            content_type="application/octet-stream",
+            size=8,
+            data=b"\x00\x01\x02\x03",
+        )
+        attachment_registry.register(bin_file, channel_id=10)
+        self.addCleanup(attachment_registry.unregister, bin_file)
+
+        msg_ch10 = SimpleNamespace(channel=SimpleNamespace(id=10))
+        msg_ch99 = SimpleNamespace(channel=SimpleNamespace(id=99))
+
+        with patch("builtins.print"):
+            out_py = json.loads(
+                await execute_tool_call(
+                    msg_ch10, SimpleNamespace(name="read_attachment", arguments={"file_id": text_file.file_id})
+                )
+            )
+            out_docx = json.loads(
+                await execute_tool_call(
+                    msg_ch10, SimpleNamespace(name="read_attachment", arguments={"file_id": docx_file.file_id})
+                )
+            )
+            out_bin = json.loads(
+                await execute_tool_call(
+                    msg_ch10, SimpleNamespace(name="read_attachment", arguments={"file_id": bin_file.file_id})
+                )
+            )
+            out_other_channel = json.loads(
+                await execute_tool_call(
+                    msg_ch99, SimpleNamespace(name="read_attachment", arguments={"file_id": text_file.file_id})
+                )
+            )
+
+        self.assertTrue(out_py["readable"])
+        self.assertIn("return a + b", out_py["content"])
+        self.assertTrue(out_docx["readable"])
+        self.assertEqual("Hello from docx", out_docx["content"])
+        self.assertFalse(out_bin["readable"])
+        self.assertIn("unsupported", out_bin["note"])
+        self.assertFalse(out_other_channel["found"])
+
+
+class CalculateToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_evaluates_math_stats_units_and_dates(self):
+        cases = [
+            ("2 + 3 * 4", 14),
+            ("round(sqrt(2), 4)", 1.4142),
+            ("mean([80, 90, 100])", 90),
+            ("round(convert(72, 'f', 'c'), 2)", 22.22),
+            ("convert(5, 'km', 'm')", 5000),
+            ("days_between('2026-12-05', '2026-12-25')", 20),
+            ("add_days('2026-12-05', 10)", "2026-12-15"),
+            ("convert_tz('2026-12-05T12:00:00', 'America/New_York', 'America/Los_Angeles')", "2026-12-05T15:00:00-05:00"),
+        ]
+        for expr, expected in cases:
+            with self.subTest(expr=expr), patch("builtins.print"):
+                raw = await execute_tool_call(
+                    SimpleNamespace(),
+                    SimpleNamespace(name="calculate", arguments={"expression": expr}),
+                )
+                payload = json.loads(raw)
+                self.assertEqual(expected, payload["result"])
+
+    async def test_rejects_unsafe_or_abusive_expressions(self):
+        for bad in [
+            "__import__('os').system('echo hi')",
+            "(1).__class__.__mro__",
+            "10 ** 5000",
+            "factorial(500)",
+            "'a' * 1000000",
+        ]:
+            with self.subTest(expr=bad), self.assertRaises(ValueError):
+                await execute_tool_call(
+                    SimpleNamespace(),
+                    SimpleNamespace(name="calculate", arguments={"expression": bad}),
+                )
 
 
 if __name__ == "__main__":

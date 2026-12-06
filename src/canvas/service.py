@@ -222,6 +222,95 @@ class CanvasService:
             refresh_error=refresh_error,
         )
 
+    async def search(
+        self,
+        user_id: int,
+        *,
+        query: str | None = None,
+        course: str | None = None,
+        uid: str | None = None,
+        kind: str | None = None,
+        days: int | None = None,
+        include_past: bool = False,
+        force_refresh: bool = False,
+        now: datetime | None = None,
+    ) -> UpcomingAssignments:
+        now = now or _utcnow()
+        connection = self.store.get_connection(user_id)
+        if connection is None:
+            raise CanvasError("connect a Canvas calendar first")
+
+        requested_days: int | None = None
+        if days is not None:
+            try:
+                requested_days = int(days)
+            except (TypeError, ValueError):
+                raise CanvasError("days must be an integer") from None
+            if not 1 <= requested_days <= self.store.max_lookahead_days:
+                raise CanvasError(
+                    f"days must be between 1 and {self.store.max_lookahead_days}"
+                )
+
+        stale = False
+        refresh_error = None
+        try:
+            connection = await self.refresh(
+                user_id,
+                force=force_refresh,
+                now=now,
+            )
+        except CanvasFetchError as error:
+            connection = self.store.get_connection(user_id) or connection
+            if connection.last_refresh_at is None:
+                raise
+            stale = True
+            refresh_error = str(error)
+
+        zone = load_timezone(connection.timezone)
+        today = now.astimezone(zone).date()
+        stop = today + timedelta(days=requested_days) if requested_days is not None else None
+        uid_needle = (uid or "").strip() or None
+        query_needle = (query or "").strip().casefold() or None
+        course_needle = (course or "").strip().casefold() or None
+        kind_needle = (kind or "").strip().lower() or None
+        if kind_needle is not None and kind_needle not in {"assignment", "event"}:
+            raise CanvasError("kind must be 'assignment' or 'event'")
+
+        matching: list[CanvasEvent] = []
+        for event in self.store.list_events(user_id):
+            if uid_needle is not None:
+                if event.uid != uid_needle:
+                    continue
+            else:
+                event_date = event.local_date(zone)
+                if not include_past and event_date < today:
+                    continue
+                if stop is not None and event_date >= stop:
+                    continue
+                if kind_needle is not None and event.kind != kind_needle:
+                    continue
+                if course_needle is not None:
+                    if not event.course or course_needle not in event.course.casefold():
+                        continue
+                if query_needle is not None:
+                    haystack = " ".join(
+                        part
+                        for part in (event.title, event.course, event.description)
+                        if part
+                    ).casefold()
+                    if query_needle not in haystack:
+                        continue
+            matching.append(event)
+
+        matching.sort(key=lambda event: _event_sort_key(event, zone))
+        return UpcomingAssignments(
+            connection=connection,
+            events=tuple(matching),
+            days=requested_days or 0,
+            stale=stale,
+            refresh_error=refresh_error,
+        )
+
     def disconnect(self, user_id: int) -> bool:
         return self.store.disconnect(user_id)
 
@@ -317,6 +406,31 @@ def _append_grouped(
         lines.append(_event_line(event, zone))
 
 
+def _event_item_payload(
+    event: CanvasEvent,
+    zone: ZoneInfo,
+    *,
+    include_description: bool = False,
+) -> dict:
+    item = {
+        "uid": event.uid,
+        "title": event.title,
+        "course": event.course,
+        "kind": event.kind,
+        "due_at": (
+            event.due_at.astimezone(zone).isoformat()
+            if event.due_at is not None
+            else event.due_date.isoformat()
+        ),
+        "all_day": event.all_day,
+        "url": event.url,
+        "has_description": bool(event.description),
+    }
+    if include_description and event.description:
+        item["description"] = event.description
+    return item
+
+
 def upcoming_payload(result: UpcomingAssignments) -> dict:
     zone = load_timezone(result.connection.timezone)
     return {
@@ -329,21 +443,41 @@ def upcoming_payload(result: UpcomingAssignments) -> dict:
             else None
         ),
         "items": [
-            {
-                "title": event.title,
-                "course": event.course,
-                "kind": event.kind,
-                "due_at": (
-                    event.due_at.astimezone(zone).isoformat()
-                    if event.due_at is not None
-                    else event.due_date.isoformat()
-                ),
-                "all_day": event.all_day,
-                "url": event.url,
-            }
+            _event_item_payload(event, zone, include_description=False)
             for event in result.events
         ],
     }
+
+
+def search_payload(
+    result: UpcomingAssignments,
+    *,
+    include_description: bool = True,
+    limit: int = 25,
+) -> dict:
+    zone = load_timezone(result.connection.timezone)
+    total = len(result.events)
+    sliced = result.events[: max(1, limit)]
+    payload = {
+        "timezone": result.connection.timezone,
+        "stale": result.stale,
+        "total_matches": total,
+        "count": len(sliced),
+        "refreshed_at": (
+            result.connection.last_refresh_at.isoformat()
+            if result.connection.last_refresh_at
+            else None
+        ),
+        "items": [
+            _event_item_payload(event, zone, include_description=include_description)
+            for event in sliced
+        ],
+    }
+    if total > len(sliced):
+        payload["truncated"] = True
+    if not sliced:
+        payload["note"] = "no matching Canvas items found"
+    return payload
 
 
 canvas_service = CanvasService()

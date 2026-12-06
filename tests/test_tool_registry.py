@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 
 from src import response
-from src.tool_registry import ToolRegistry, ToolSpec
+from src.tool_registry import ToolRegistry, ToolSpec, ToolValidationError
 from src.tools import available_functions, registry
 
 
@@ -57,6 +57,64 @@ class ToolRegistryUnitTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(KeyError):
             await reg.execute(None, SimpleNamespace(name="missing", arguments={}))
 
+    async def test_argument_validation_enforces_schema(self):
+        reg = ToolRegistry()
+
+        @reg.tool(
+            description="Test validation",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "count": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "mode": {"type": "string", "enum": ["a", "b"]},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["count"],
+            },
+        )
+        async def sample(original_message, count, mode="a", tags=None):
+            return f"{count}:{mode}:{tags}"
+
+        # Missing required
+        with self.assertRaisesRegex(ToolValidationError, "missing required"):
+            await reg.execute(None, SimpleNamespace(name="sample", arguments={}))
+        # Unknown parameter
+        with self.assertRaisesRegex(ToolValidationError, "unknown parameter"):
+            await reg.execute(None, SimpleNamespace(name="sample", arguments={"count": 2, "extra": 1}))
+        # Bool rejected as integer
+        with self.assertRaisesRegex(ToolValidationError, "must be an integer"):
+            await reg.execute(None, SimpleNamespace(name="sample", arguments={"count": True}))
+        # Out of range
+        with self.assertRaisesRegex(ToolValidationError, ">= 1"):
+            await reg.execute(None, SimpleNamespace(name="sample", arguments={"count": 0}))
+        # Bad enum
+        with self.assertRaisesRegex(ToolValidationError, "must be one of"):
+            await reg.execute(None, SimpleNamespace(name="sample", arguments={"count": 2, "mode": "z"}))
+        # Bad array element type
+        with self.assertRaisesRegex(ToolValidationError, "must be a string"):
+            await reg.execute(None, SimpleNamespace(name="sample", arguments={"count": 2, "tags": [123]}))
+        # Valid call (including float-encoded integer)
+        out = await reg.execute(
+            None,
+            SimpleNamespace(name="sample", arguments={"count": 3.0, "mode": "b", "tags": ["ok"]}),
+        )
+        self.assertEqual("3:b:['ok']", out)
+
+    def test_committing_check_supports_per_call_policy(self):
+        reg = ToolRegistry()
+
+        @reg.tool(
+            description="Dynamic commit",
+            parameters={"type": "object", "properties": {"action": {"type": "string"}}},
+            committing_check=lambda args: args.get("action") != "list",
+        )
+        async def items(original_message, action="list"):
+            return action
+
+        self.assertIn("items", reg.committing_names())
+        self.assertFalse(reg.is_committing("items", {"action": "list"}))
+        self.assertTrue(reg.is_committing("items", {"action": "create"}))
+
     def test_validation_rejects_duplicates_and_bad_specs(self):
         reg = ToolRegistry()
 
@@ -85,41 +143,57 @@ class ToolRegistryUnitTests(unittest.IsolatedAsyncioTestCase):
 class BuiltinToolRegistrationTests(unittest.TestCase):
     def test_all_builtin_tools_are_registered_with_expected_policies(self):
         expected_all = {
-            "reminder",
-            "list_reminders",
-            "cancel_reminder",
+            "reminders",
             "canvas_upcoming",
+            "canvas_search",
             "interim_message",
             "read_channel_history",
+            "search_discord",
+            "get_discord_context",
             "send_file",
+            "read_attachment",
             "web_search",
             "visit_page",
             "persona_search",
             "inspect_image",
+            "calculate",
         }
         self.assertEqual(expected_all, set(registry.names()))
         self.assertEqual(expected_all, set(available_functions.keys()))
 
         self.assertEqual(
-            frozenset({"interim_message", "reminder", "cancel_reminder", "send_file"}),
+            frozenset({"reminders", "send_file"}),
             response.COMMITTING_TOOLS,
         )
+        self.assertFalse(registry.is_committing("reminders", {"action": "list"}))
+        self.assertTrue(registry.is_committing("reminders", {"action": "create"}))
+        self.assertFalse(registry.is_committing("interim_message", {"message": "hi"}))
+
         self.assertEqual(
             frozenset({"inspect_image"}),
             response.NATIVE_MODE_EXCLUDED_TOOLS,
         )
-        self.assertEqual(
-            frozenset(
-                {
-                    "web_search",
-                    "visit_page",
-                    "persona_search",
-                    "read_channel_history",
-                    "inspect_image",
-                }
-            ),
-            registry.default_autonomy_allowed_names(),
+        expected_autonomy = frozenset(
+            {
+                "web_search",
+                "visit_page",
+                "persona_search",
+                "read_channel_history",
+                "search_discord",
+                "get_discord_context",
+                "inspect_image",
+                "read_attachment",
+                "calculate",
+            }
         )
+        self.assertEqual(expected_autonomy, registry.default_autonomy_allowed_names())
+        self.assertEqual(expected_autonomy, response.AUTONOMY_ALLOWED_TOOLS)
+
+    def test_response_policy_sets_are_dynamic_views(self):
+        # Verify dynamic view reflects live registry without re-importing response.py
+        self.assertIsInstance(response.COMMITTING_TOOLS, response._RegistrySetView)
+        self.assertIsInstance(response.AUTONOMY_ALLOWED_TOOLS, response._RegistrySetView)
+        self.assertIsInstance(response.NATIVE_MODE_EXCLUDED_TOOLS, response._RegistrySetView)
 
 
 if __name__ == "__main__":

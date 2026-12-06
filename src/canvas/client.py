@@ -14,6 +14,7 @@ from icalendar import Calendar
 
 from src.canvas.models import CanvasEvent, FetchResult
 from src.config import CANVAS_FETCH_MAX_BYTES, CANVAS_FETCH_TIMEOUT
+from src.http_client import is_public_ip
 
 
 class CanvasFetchError(ValueError):
@@ -33,18 +34,7 @@ def load_timezone(name: str) -> ZoneInfo:
 
 
 def _is_public_address(address: str) -> bool:
-    try:
-        value = ipaddress.ip_address(address)
-    except ValueError:
-        return False
-    return not (
-        value.is_private
-        or value.is_loopback
-        or value.is_link_local
-        or value.is_multicast
-        or value.is_reserved
-        or value.is_unspecified
-    )
+    return is_public_ip(address)
 
 
 async def validate_feed_url(url: str) -> str:
@@ -106,6 +96,15 @@ def _decoded(component, name: str):
         return None
 
 
+def _clean_description(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return None
+    return text[:4000]
+
+
 def parse_calendar(
     body: bytes,
     timezone_name: str,
@@ -150,6 +149,7 @@ def parse_calendar(
         summary = str(component.get("SUMMARY", ""))
         title, course = _title_and_course(summary)
         url = _safe_event_url(component.get("URL"))
+        description = _clean_description(component.get("DESCRIPTION"))
         uid = str(component.get("UID", "")).strip()
         if not uid:
             fingerprint = f"{title}|{due_at}|{due_date}|{url}".encode("utf-8")
@@ -173,6 +173,7 @@ def parse_calendar(
                 url=url,
                 course=course,
                 kind=_event_kind(uid, url),
+                description=description,
             )
         )
     return tuple(events)
