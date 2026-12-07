@@ -5,15 +5,19 @@ load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
 
-# Response model, reached through Sub2API's OpenAI-compatible endpoint.
-RESPONSE_API_URL = (os.getenv("RESPONSE_API_URL") or "https://sub2api.bulletmaji.me/v1").strip()
-RESPONSE_API_KEY = os.getenv("RESPONSE_API_KEY")
-RESPONSE_MODEL = (os.getenv("RESPONSE_MODEL") or "deepseek-v4-1-flash-1017").strip()
-# Sent as reasoning_effort (for example low, medium or high). Empty sends nothing,
-# so the model uses the provider's default.
-RESPONSE_REASONING_EFFORT = (os.getenv("RESPONSE_REASONING_EFFORT") or "").strip().lower()
-# The bridge allows 90s per Vibe run and one retry, plus up to 30s queued.
-RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "220"))
+# Google AI Studio Gemini API keys:
+# - GOOGLE_API_KEY powers decisions, affection, vision, and acts as fallback for responses.
+# - GEMINI_RESPONSE_API_KEY (optional) gives responses a dedicated key.
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+GEMINI_RESPONSE_API_KEY = (os.getenv("GEMINI_RESPONSE_API_KEY") or "").strip() or None
+GEMINI_RESPONSE_MODEL = (
+    os.getenv("GEMINI_RESPONSE_MODEL")
+    or os.getenv("GOOGLE_RESPONSE_MODEL")
+    or "gemini-3.5-flash-lite"
+).strip()
+# Optional ThinkingLevel (e.g. minimal, low, medium, high, xhigh). Empty uses the model's default.
+GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "").strip().upper()
+RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "120"))
 # Autonomous replies: in nabemono's channels (CHANNEL_ID) a Gemini decision
 # model watches the conversation and decides whether nabemono should join in uninvited.
 GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-decision-1").strip()
@@ -65,15 +69,13 @@ RESPONSE_FALLBACK_MESSAGE = (
     os.getenv("RESPONSE_FALLBACK_MESSAGE")
     or "ugh my brain just glitched.. try again in a bit?"
 )
-# Gemini handles the side jobs: affection scoring and image descriptions.
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+# Gemini also handles the side jobs: affection scoring and image descriptions.
 GEMINI_AFFECTION_MODEL = (os.getenv("GEMINI_AFFECTION_MODEL") or "gemini-3.5-flash-lite").strip()
 GEMINI_VISION_MODEL = (os.getenv("GEMINI_VISION_MODEL") or "gemini-3.5-flash-lite").strip()
-# How the response model gets images: "describe" sends Gemini's text description in
-# each image's place; "native" attaches the image itself (needs the bridge's
-# --rewrite-upstream mode and a model that accepts images). Native mode also
-# drops the inspect_image tool.
-RESPONSE_IMAGE_MODE = (os.getenv("RESPONSE_IMAGE_MODE") or "describe").strip().lower()
+# How the response model gets images: "native" attaches the image itself directly
+# to Gemini; "describe" sends Gemini's text description in each image's place.
+# Native mode also drops the inspect_image tool.
+RESPONSE_IMAGE_MODE = (os.getenv("RESPONSE_IMAGE_MODE") or "native").strip().lower()
 # Native mode attaches at most this many of the most recent images per request.
 NATIVE_IMAGE_LIMIT = int(os.getenv("NATIVE_IMAGE_LIMIT", "4"))
 NATIVE_IMAGE_MAX_BYTES = int(os.getenv("NATIVE_IMAGE_MAX_BYTES", str(5 * 1024 * 1024)))

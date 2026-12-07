@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from src import autonomy, prompts, vision
 from src.autonomy import AutonomyManager, build_transcript, parse_decision
-from src.response import _tool_definitions, get_response
+from src.response import ModelTurn, ToolCall, _tool_declarations, get_response
 
 
 def msg(id, name, content, channel_id=10, steps_dump=None):
@@ -547,16 +547,19 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
 
 class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
     def test_tool_definitions_can_be_limited(self):
-        names = [t["function"]["name"] for t in _tool_definitions({"web_search", "persona_search"})]
+        names = [d.name for d in _tool_declarations({"web_search", "persona_search"})]
 
         self.assertEqual({"web_search", "persona_search"}, set(names))
 
     async def test_autonomous_reply_limits_tools_and_marks_the_prompt(self):
-        call = {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [{
-            "id": "c1", "type": "function",
-            "function": {"name": "reminders", "arguments": json.dumps({"action": "create", "reminder_message": "x", "seconds": 5})},
-        }]}}], "usage": {}}
-        done = {"choices": [{"message": {"role": "assistant", "content": "try ichiran."}}], "usage": {}}
+        call = ModelTurn(tool_calls=[
+            ToolCall(
+                id="c1",
+                name="reminders",
+                arguments={"action": "create", "reminder_message": "x", "seconds": 5},
+            )
+        ])
+        done = ModelTurn(text="try ichiran.")
         request = AsyncMock(side_effect=[call, done])
         execute = AsyncMock(return_value="should not run")
         with (
@@ -579,7 +582,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("isn't available", analytics["tool_results"][0]["result"])
 
     async def test_reply_mode_keeps_all_tools_and_uses_reply_note(self):
-        done = {"choices": [{"message": {"role": "assistant", "content": "sure."}}], "usage": {}}
+        done = ModelTurn(text="sure.")
         request = AsyncMock(return_value=done)
         with (
             patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),
@@ -596,7 +599,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(request.await_args.kwargs["allowed_tools"])
 
     async def test_normal_reply_is_unrestricted_and_unmarked(self):
-        done = {"choices": [{"message": {"role": "assistant", "content": "hi."}}], "usage": {}}
+        done = ModelTurn(text="hi.")
         request = AsyncMock(return_value=done)
         with (
             patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),

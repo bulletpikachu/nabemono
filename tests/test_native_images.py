@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from src import prompts, vision
 from src.prompts import build_prompt, message_to_turn
-from src.response import _history_to_messages, _tool_definitions
+from src.response import _history_to_contents, _tool_declarations
 from src.short_term_memory import StoredImage, StoredMessage
 
 
@@ -91,33 +91,39 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[img2: image attached]", turns[0]["content"][0]["text"])
         self.assertIn("[img3: image attached]", turns[1]["content"][0]["text"])
 
-    def test_request_carries_image_url_parts(self):
+    def test_request_carries_inline_image_parts(self):
         turns = message_to_turn(self.message(1, [self.image("img1")]), attach_ids={"img1"})
 
-        messages = _history_to_messages(turns)
+        contents = _history_to_contents(turns)
 
-        self.assertEqual([
-            {"type": "text", "text": "[Dec 31, 4:00 PM] bushima: look\n[img1: image attached]"},
-            {"type": "image_url", "image_url": {
-                "url": "data:image/png;base64," + base64.b64encode(b"png-bytes").decode()}},
-        ], messages[0]["content"])
+        self.assertEqual(1, len(contents))
+        self.assertEqual("user", contents[0].role)
+        self.assertEqual(
+            "[Dec 31, 4:00 PM] bushima: look\n[img1: image attached]",
+            contents[0].parts[0].text,
+        )
+        self.assertEqual(b"png-bytes", contents[0].parts[1].inline_data.data)
+        self.assertEqual("image/png", contents[0].parts[1].inline_data.mime_type)
 
     def test_inspect_image_tool_is_not_offered(self):
-        names = [tool["function"]["name"] for tool in _tool_definitions()]
+        names = [decl.name for decl in _tool_declarations()]
 
         self.assertNotIn("inspect_image", names)
         self.assertIn("web_search", names)
 
-    def test_text_only_turn_stays_a_string(self):
-        messages = _history_to_messages(message_to_turn(self.message(1, []), attach_ids=set()))
+    def test_text_only_turn_stays_a_single_text_part(self):
+        contents = _history_to_contents(message_to_turn(self.message(1, []), attach_ids=set()))
 
-        self.assertEqual("[Dec 31, 4:00 PM] bushima: look", messages[0]["content"])
+        self.assertEqual(1, len(contents))
+        self.assertEqual("user", contents[0].role)
+        self.assertEqual(1, len(contents[0].parts))
+        self.assertEqual("[Dec 31, 4:00 PM] bushima: look", contents[0].parts[0].text)
 
 
 class DescribeModeUnchangedTests(unittest.TestCase):
     def test_inspect_image_tool_is_offered(self):
         with patch.object(vision, "RESPONSE_IMAGE_MODE", "describe"):
-            names = [tool["function"]["name"] for tool in _tool_definitions()]
+            names = [decl.name for decl in _tool_declarations()]
 
         self.assertIn("inspect_image", names)
 
@@ -130,9 +136,11 @@ class DescribeModeUnchangedTests(unittest.TestCase):
                                 mentions=[], images=[image])
 
         with patch.object(vision, "RESPONSE_IMAGE_MODE", "describe"):
-            messages = _history_to_messages(message_to_turn(message))
+            contents = _history_to_contents(message_to_turn(message))
 
-        self.assertEqual("bushima: hi\n[img5: a dog]", messages[0]["content"])
+        self.assertEqual(1, len(contents))
+        self.assertEqual(1, len(contents[0].parts))
+        self.assertEqual("bushima: hi\n[img5: a dog]", contents[0].parts[0].text)
 
 
 
@@ -156,6 +164,21 @@ class LogRedactionTests(unittest.IsolatedAsyncioTestCase):
         logged = prompts.loggable({"type": "image_url", "image_url": {"url": url}})
 
         self.assertEqual("<image/jpeg image, 2 KB, omitted from log>", logged["image_url"]["url"])
+
+    def test_thought_signatures_are_redacted_in_the_logged_copy(self):
+        sig1 = "A" * 120
+        sig2 = "B" * 96
+        history = [
+            {"type": "thought", "summary": [{"type": "text", "text": "thinking"}], "signature": sig1},
+            {"type": "function_call", "name": "web_search", "arguments": {}, "thought_signature": sig2},
+        ]
+
+        logged = prompts.loggable(history)
+
+        self.assertEqual("<signature, 120 chars, omitted from log>", logged[0]["signature"])
+        self.assertEqual("<signature, 96 chars, omitted from log>", logged[1]["thought_signature"])
+        self.assertEqual(sig1, history[0]["signature"])
+        self.assertEqual(sig2, history[1]["thought_signature"])
 
     async def test_build_prompt_logs_no_image_data(self):
         with tempfile.TemporaryDirectory() as directory:

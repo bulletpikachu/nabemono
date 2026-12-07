@@ -49,6 +49,17 @@ class ToolRegistryUnitTests(unittest.IsolatedAsyncioTestCase):
         limited_defs = reg.definitions(allowed={"look"})
         self.assertEqual(["look"], [d["function"]["name"] for d in limited_defs])
 
+        all_decls = reg.gemini_declarations()
+        self.assertEqual(["echo", "look"], [d.name for d in all_decls])
+        self.assertEqual(["text"], all_decls[0].parameters_json_schema["required"])
+        self.assertEqual("echo", reg.get("echo").to_gemini_declaration().name)
+
+        native_decls = reg.gemini_declarations(native_vision=True)
+        self.assertEqual(["echo"], [d.name for d in native_decls])
+
+        limited_decls = reg.gemini_declarations(allowed={"look"})
+        self.assertEqual(["look"], [d.name for d in limited_decls])
+
         result = await reg.execute(
             None, SimpleNamespace(name="echo", arguments={"text": "hi"})
         )

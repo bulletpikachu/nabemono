@@ -156,6 +156,15 @@ class ToolSpec:
             },
         }
 
+    def to_gemini_declaration(self) -> Any:
+        from google.genai import types
+
+        return types.FunctionDeclaration(
+            name=self.name,
+            description=self.description,
+            parameters_json_schema=self.parameters,
+        )
+
 
 class ToolRegistry:
     """Registry holding tool schemas, handlers, and policy flags in one place."""
@@ -239,6 +248,20 @@ class ToolRegistry:
         allowed_set = set(allowed) if allowed is not None else None
         return [
             spec.to_openai_schema()
+            for spec in self._specs.values()
+            if not (native_vision and spec.exclude_in_native_vision)
+            and (allowed_set is None or spec.name in allowed_set)
+        ]
+
+    def gemini_declarations(
+        self,
+        allowed: Collection[str] | None = None,
+        *,
+        native_vision: bool = False,
+    ) -> list[Any]:
+        allowed_set = set(allowed) if allowed is not None else None
+        return [
+            spec.to_gemini_declaration()
             for spec in self._specs.values()
             if not (native_vision and spec.exclude_in_native_vision)
             and (allowed_set is None or spec.name in allowed_set)

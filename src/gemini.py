@@ -1,8 +1,9 @@
-"""Shared Gemini client for the small side jobs: affection, images, and reply decisions."""
+"""Shared Gemini client for responses, affection, images, and reply decisions."""
 
-from src.config import GOOGLE_API_KEY
+from src.config import GEMINI_RESPONSE_API_KEY, GOOGLE_API_KEY
 
 _client = None
+_response_client = None
 _decisions_client = None
 
 
@@ -13,6 +14,18 @@ def client():
 
         _client = genai.Client(api_key=GOOGLE_API_KEY)
     return _client
+
+
+def response_client():
+    """Gemini client for responses; uses GEMINI_RESPONSE_API_KEY, falling back to GOOGLE_API_KEY."""
+    if not GEMINI_RESPONSE_API_KEY:
+        return client()
+    global _response_client
+    if _response_client is None:
+        from google import genai
+
+        _response_client = genai.Client(api_key=GEMINI_RESPONSE_API_KEY)
+    return _response_client
 
 
 def generate_config(*, max_output_tokens, thinking_level="MINIMAL", temperature=0.2, json_schema=None):

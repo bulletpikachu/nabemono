@@ -57,11 +57,17 @@ def _omitted(size_chars, mime_type=None):
 
 
 def loggable(value):
-    """A copy of value safe to print: image data is replaced with a short placeholder."""
+    """A copy of value safe to print: image data and long signatures are replaced with placeholders."""
     if isinstance(value, dict):
         if value.get("type") == "image" and isinstance(value.get("data"), str):
             return {**value, "data": _omitted(len(value["data"]), value.get("mime_type"))}
-        return {key: loggable(item) for key, item in value.items()}
+        out = {}
+        for key, item in value.items():
+            if key in {"thought_signature", "signature"} and isinstance(item, str) and len(item) > 64:
+                out[key] = f"<signature, {len(item)} chars, omitted from log>"
+            else:
+                out[key] = loggable(item)
+        return out
     if isinstance(value, list):
         return [loggable(item) for item in value]
     if isinstance(value, str) and value.startswith("data:") and ";base64," in value[:100]:

@@ -1,34 +1,33 @@
 import asyncio
+import base64
 import contextvars
 import json
-from collections.abc import Set
-from types import SimpleNamespace
+from collections.abc import Mapping, Set
+from dataclasses import dataclass, field
 
 import aiohttp
+from google.genai import errors as genai_errors
+from google.genai import types
 
+from src import gemini, vision
 from src.config import (
-    RESPONSE_API_KEY,
-    RESPONSE_API_URL,
+    GEMINI_RESPONSE_MODEL,
+    GEMINI_THINKING_LEVEL,
     RESPONSE_FALLBACK_MESSAGE,
     RESPONSE_MAX_TOOL_ROUNDS,
-    RESPONSE_MODEL,
-    RESPONSE_REASONING_EFFORT,
     RESPONSE_TIMEOUT,
     RESPONSE_TOOL_LIMIT_MESSAGE,
 )
-from src import vision
-from src.http_client import get_http_session
 from src.message_splitter import split_reply
+from src.prompts import build_prompt, message_to_turn
 from src.tool_registry import ToolValidationError
 from src.tools import execute_tool_call, registry
-from src.prompts import build_prompt, message_to_turn
 
 
 MAX_TOOL_ROUNDS = RESPONSE_MAX_TOOL_ROUNDS
-# One retry for a busy upstream (the bridge answers 503 with Retry-After when
-# all of its Vibe slots are taken) or a dropped connection.
-RETRY_STATUSES = {429, 503}
-RETRY_DEFAULT_SECONDS = 5
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+MAX_RETRIES = 2
+RETRY_DEFAULT_SECONDS = 2
 RETRY_MAX_SECONDS = 30
 
 # Per-turn tracker for sent interim Discord messages so an interrupt cancellation
@@ -47,6 +46,36 @@ def record_interim_message(sent_message) -> None:
 
 class ResponseError(Exception):
     """The response model could not produce a reply."""
+
+
+@dataclass
+class ThoughtPart:
+    text: str = ""
+    signature: str | None = None
+
+
+@dataclass
+class ToolCall:
+    name: str
+    arguments: dict
+    id: str | None = None
+    thought_signature: str | None = None
+    parse_error: str | None = None
+
+
+@dataclass
+class ModelTurn:
+    text: str = ""
+    text_signature: str | None = None
+    thoughts: list[ThoughtPart] = field(default_factory=list)
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    thought_tokens: int = 0
+    tool_tokens: int = 0
+    total_tokens: int = 0
+    finish_reason: str | None = None
 
 
 class _RegistrySetView(Set):
@@ -80,6 +109,29 @@ COMMITTING_TOOLS = _RegistrySetView(registry.committing_names)
 AUTONOMY_ALLOWED_TOOLS = _RegistrySetView(registry.default_autonomy_allowed_names)
 
 
+def _encode_thought_signature(value):
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    return value
+
+
+def _decode_thought_signature(value):
+    if not value:
+        return None
+    if isinstance(value, bytes):
+        return value
+    return base64.b64decode(value)
+
+
+def _signature_kwargs(step, key="thought_signature"):
+    signature = _decode_thought_signature(step.get(key))
+    if signature:
+        return {"thought_signature": signature}
+    return {}
+
+
 def _function_result_text(result):
     if isinstance(result, list):
         return "".join(
@@ -90,59 +142,52 @@ def _function_result_text(result):
     return result
 
 
-def _chunk_text(value):
-    """Text inside a content chunk's value, which may be a string or nested chunks."""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
+def _function_result_payload(result):
+    text = _function_result_text(result)
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed
+    if parsed is not None:
+        return {"result": parsed}
+    return {"result": str(text)}
+
+
+def _thought_text(step):
+    summary = step.get("summary")
+    if isinstance(summary, list):
         return "".join(
-            part.get("text", "") if isinstance(part, dict) else str(part)
-            for part in value
+            block.get("text", "")
+            for block in summary
+            if isinstance(block, dict) and block.get("type") == "text"
         )
-    return ""
+    return summary or ""
 
 
-def _reply_text(content):
-    """A reply's text. Mistral sends a list of chunks when the model reasons:
-    thinking chunks, then text chunks. Only the text chunks are the reply."""
-    if isinstance(content, list):
-        return "".join(
-            part.get("text", "")
-            for part in content
-            if isinstance(part, dict) and part.get("type") == "text"
-        )
-    return content or ""
+def _content_text(content):
+    if isinstance(content, str):
+        return content
+    return "".join(
+        block.get("text", "")
+        for block in content or []
+        if block.get("type") == "text"
+    )
 
 
-def _thought_summaries(message):
-    summaries = [
-        detail.get("summary")
-        for detail in message.get("reasoning_details") or []
-        if detail.get("type") == "reasoning.summary" and detail.get("summary")
-    ]
-    reasoning = message.get("reasoning") or message.get("reasoning_content")
-    content = message.get("content")
-    chunk_thoughts = [
-        text
-        for part in (content if isinstance(content, list) else [])
-        if isinstance(part, dict) and part.get("type") == "thinking"
-        and (text := _chunk_text(part.get("thinking")))
-    ]
-    return summaries or ([reasoning] if reasoning else []) or chunk_thoughts
-
-
-def _print_thought_summary(message):
-    thoughts = _thought_summaries(message)
-    if thoughts:
+def _print_thought_summary(thoughts):
+    texts = [thought.text for thought in thoughts if thought.text]
+    if texts:
         print("Thought summary:")
-        for thought in thoughts:
+        for thought in texts:
             print(thought)
         print()
 
 
-def _tool_definitions(allowed=None):
-    """Tool definitions to offer. allowed, when given, limits them to those names."""
-    return registry.definitions(allowed=allowed, native_vision=vision.native_mode())
+def _tool_declarations(allowed=None):
+    """Gemini FunctionDeclarations to offer. allowed, when given, limits them to those names."""
+    return registry.gemini_declarations(allowed=allowed, native_vision=vision.native_mode())
 
 
 def _is_call_committing(tool_call):
@@ -161,146 +206,288 @@ def _tool_error_note(tool_name, error):
     return "the tool failed. check the error and try a different approach or explain the issue."
 
 
-def _content_text(content):
+def _user_parts(content):
     if isinstance(content, str):
-        return content
-    return "".join(
-        block.get("text", "")
-        for block in content or []
-        if block.get("type") == "text"
-    )
+        return [types.Part(text=content)]
 
-
-def _user_content(content):
-    """A user turn as Chat Completions content: plain text, or text and image parts."""
-    if isinstance(content, str):
-        return content
-    if not any(block.get("type") == "image" for block in content or []):
-        return _content_text(content)
     parts = []
-    for block in content:
+    for block in content or []:
         if block.get("type") == "text":
-            parts.append({"type": "text", "text": block.get("text", "")})
+            parts.append(types.Part(text=block.get("text", "")))
         elif block.get("type") == "image":
-            parts.append({"type": "image_url", "image_url": {
-                "url": f"data:{block.get('mime_type', 'image/png')};base64,{block.get('data', '')}",
-            }})
-    return parts
+            parts.append(
+                types.Part.from_bytes(
+                    data=base64.b64decode(block.get("data", "")),
+                    mime_type=block.get("mime_type", "image/png"),
+                )
+            )
+    return parts or [types.Part(text="")]
 
 
-def _as_parts(content):
-    return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+def _is_text_only_part(part):
+    return part.text is not None and part.inline_data is None
 
 
-def _merge_user_content(first, second):
-    """Two user turns' content as one: joined text, or text and image parts in order."""
-    if isinstance(first, str) and isinstance(second, str):
-        return f"{first}\n{second}"
-    return [*_as_parts(first), {"type": "text", "text": "\n"}, *_as_parts(second)]
+def _history_to_contents(history) -> list[types.Content]:
+    """Convert stored steps to Gemini Content turns, merging adjacent user inputs."""
+    contents = []
+    pending_user_parts = []
+    pending_model_parts = []
+    pending_function_responses = []
 
+    def flush_user_parts():
+        if pending_user_parts:
+            contents.append(types.Content(role="user", parts=list(pending_user_parts)))
+            pending_user_parts.clear()
 
-def _history_to_messages(history):
-    """Convert stored steps to OpenAI Chat Completions messages."""
-    messages = []
-    pending_tool_calls = []
+    def flush_model_parts():
+        if pending_model_parts:
+            contents.append(types.Content(role="model", parts=list(pending_model_parts)))
+            pending_model_parts.clear()
 
-    def flush_tool_calls():
-        if pending_tool_calls:
-            messages.append({
-                "role": "assistant",
-                "content": None,
-                "tool_calls": list(pending_tool_calls),
-            })
-            pending_tool_calls.clear()
+    def flush_function_responses():
+        if pending_function_responses:
+            contents.append(
+                types.Content(role="user", parts=list(pending_function_responses))
+            )
+            pending_function_responses.clear()
 
     for step in history:
         step_type = step.get("type")
-        if step_type == "function_call":
-            pending_tool_calls.append({
-                "id": step.get("id"),
-                "type": "function",
-                "function": {
-                    "name": step.get("name"),
-                    "arguments": json.dumps(step.get("arguments") or {}),
-                },
-            })
+        if step_type == "user_input":
+            flush_model_parts()
+            flush_function_responses()
+            new_parts = _user_parts(step.get("content"))
+            if not pending_user_parts:
+                pending_user_parts.extend(new_parts)
+            else:
+                last_part = pending_user_parts[-1]
+                first_part = new_parts[0]
+                if _is_text_only_part(last_part) and _is_text_only_part(first_part):
+                    pending_user_parts[-1] = types.Part(text=f"{last_part.text}\n{first_part.text}")
+                    pending_user_parts.extend(new_parts[1:])
+                elif not _is_text_only_part(last_part) and _is_text_only_part(first_part):
+                    pending_user_parts.append(types.Part(text=f"\n{first_part.text}"))
+                    pending_user_parts.extend(new_parts[1:])
+                else:
+                    pending_user_parts.append(types.Part(text="\n"))
+                    pending_user_parts.extend(new_parts)
             continue
 
-        flush_tool_calls()
-        if step_type == "user_input":
-            content = _user_content(step.get("content"))
-            if messages and messages[-1].get("role") == "user":
-                # Channel messages nabemono didn't answer run together: send them
-                # as one transcript-like user turn instead of a run of user turns.
-                messages[-1]["content"] = _merge_user_content(messages[-1]["content"], content)
-            else:
-                messages.append({"role": "user", "content": content})
-        elif step_type == "assistant_message":
-            messages.append({"role": "assistant", "content": _content_text(step.get("content", ""))})
-        elif step_type == "function_result":
-            tool_message = {
-                "role": "tool",
-                "tool_call_id": step.get("call_id"),
-                "content": str(_function_result_text(step.get("result", ""))),
+        flush_user_parts()
+
+        if step_type == "thought":
+            flush_function_responses()
+            part_kwargs = {"thought": True}
+            text = _thought_text(step)
+            if text:
+                part_kwargs["text"] = text
+            part_kwargs.update(_signature_kwargs(step, "signature"))
+            if "text" in part_kwargs or "thought_signature" in part_kwargs:
+                pending_model_parts.append(types.Part(**part_kwargs))
+            continue
+
+        if step_type == "function_call":
+            flush_function_responses()
+            function_call_kwargs = {
+                "name": step.get("name"),
+                "args": step.get("arguments") or {},
             }
-            if step.get("name"):
-                tool_message["name"] = step["name"]
-            messages.append(tool_message)
-        elif step.get("role"):
-            messages.append(step)
+            if step.get("id"):
+                function_call_kwargs["id"] = step["id"]
+            part_kwargs = {"function_call": types.FunctionCall(**function_call_kwargs)}
+            part_kwargs.update(_signature_kwargs(step))
+            pending_model_parts.append(types.Part(**part_kwargs))
+            continue
 
-    flush_tool_calls()
-    return messages
+        if step_type == "assistant_message":
+            flush_function_responses()
+            text = _content_text(step.get("content", ""))
+            sig_kwargs = _signature_kwargs(step)
+            if text or sig_kwargs or not pending_model_parts:
+                pending_model_parts.append(types.Part(text=text, **sig_kwargs))
+            continue
+
+        flush_model_parts()
+        if step_type == "function_result":
+            function_response_kwargs = {
+                "name": step.get("name"),
+                "response": _function_result_payload(step.get("result", "")),
+            }
+            if step.get("call_id"):
+                function_response_kwargs["id"] = step["call_id"]
+            pending_function_responses.append(
+                types.Part(function_response=types.FunctionResponse(**function_response_kwargs))
+            )
+
+    flush_user_parts()
+    flush_model_parts()
+    flush_function_responses()
+    return contents
 
 
-def _retry_delay(response):
-    try:
-        delay = float(response.headers.get("Retry-After", RETRY_DEFAULT_SECONDS))
-    except (TypeError, ValueError):
-        delay = RETRY_DEFAULT_SECONDS
-    return max(0.0, min(delay, RETRY_MAX_SECONDS))
+def _thinking_config():
+    kwargs = {"include_thoughts": True}
+    if GEMINI_THINKING_LEVEL:
+        level = getattr(types.ThinkingLevel, GEMINI_THINKING_LEVEL, None)
+        if level is None:
+            raise ValueError(f"invalid GEMINI_THINKING_LEVEL: {GEMINI_THINKING_LEVEL!r}")
+        kwargs["thinking_level"] = level
+    return types.ThinkingConfig(**kwargs)
 
 
-async def _request_completion(system_instruction, history, allowed_tools=None):
-    """POST one Chat Completions request to Sub2API, retrying once if it is busy."""
-    url = f"{RESPONSE_API_URL.rstrip('/')}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {RESPONSE_API_KEY}",
-        "Content-Type": "application/json",
+def _generate_config(system_instruction, allowed_tools=None):
+    declarations = _tool_declarations(allowed_tools)
+    config_kwargs = {
+        "system_instruction": system_instruction,
+        "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+        "thinking_config": _thinking_config(),
     }
-    payload = {
-        "model": RESPONSE_MODEL,
-        "messages": [
-            {"role": "system", "content": system_instruction},
-            *_history_to_messages(history),
-        ],
-        "tools": _tool_definitions(allowed_tools),
-    }
-    if RESPONSE_REASONING_EFFORT:
-        payload["reasoning_effort"] = RESPONSE_REASONING_EFFORT
-    timeout = aiohttp.ClientTimeout(total=RESPONSE_TIMEOUT)
-    session = await get_http_session()
+    if declarations:
+        config_kwargs["tools"] = [types.Tool(function_declarations=declarations)]
+        config_kwargs["tool_config"] = types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(
+                mode=types.FunctionCallingConfigMode.AUTO,
+            )
+        )
+    return types.GenerateContentConfig(**config_kwargs)
 
-    for attempt in (1, 2):
+
+def _parse_response(response, model_name) -> ModelTurn:
+    usage = getattr(response, "usage_metadata", None)
+    input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
+    output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
+    thought_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0)
+    tool_tokens = int(getattr(usage, "tool_use_prompt_token_count", 0) or 0)
+    total_tokens = int(getattr(usage, "total_token_count", 0) or 0)
+    if total_tokens == 0:
+        total_tokens = input_tokens + output_tokens + thought_tokens + tool_tokens
+
+    model = getattr(response, "model_version", None) or model_name
+    candidates = getattr(response, "candidates", None) or []
+    finish_reason = None
+    if candidates:
+        raw_reason = getattr(candidates[0], "finish_reason", None)
+        raw_value = getattr(raw_reason, "value", raw_reason)
+        if raw_value is not None:
+            finish_reason = str(raw_value)
+
+    if not candidates or not getattr(candidates[0], "content", None):
+        feedback = getattr(response, "prompt_feedback", None)
+        details = []
+        if feedback:
+            details.append(f"prompt_feedback={feedback}")
+        if finish_reason:
+            details.append(f"finish_reason={finish_reason}")
+        suffix = f" ({', '.join(details)})" if details else ""
+        raise ResponseError(f"no candidates in Gemini response{suffix}")
+
+    thoughts = []
+    tool_calls = []
+    text_parts = []
+    text_signature = None
+
+    for part in candidates[0].content.parts or []:
+        signature = _encode_thought_signature(getattr(part, "thought_signature", None))
+        function_call = getattr(part, "function_call", None)
+        if getattr(part, "thought", False) and not function_call:
+            text = getattr(part, "text", None) or ""
+            if text or signature:
+                thoughts.append(ThoughtPart(text=text, signature=signature))
+            continue
+        if function_call:
+            raw_args = getattr(function_call, "args", None)
+            parse_error = None
+            if raw_args is None:
+                arguments = {}
+            elif isinstance(raw_args, Mapping):
+                arguments = dict(raw_args)
+            else:
+                arguments = {}
+                parse_error = (
+                    f"tool arguments must be a JSON object, got {type(raw_args).__name__}"
+                )
+            tool_calls.append(
+                ToolCall(
+                    id=getattr(function_call, "id", None) or None,
+                    name=function_call.name,
+                    arguments=arguments,
+                    thought_signature=signature,
+                    parse_error=parse_error,
+                )
+            )
+            continue
+        if isinstance(getattr(part, "text", None), str):
+            text_parts.append(part.text)
+            if signature:
+                text_signature = signature
+
+    return ModelTurn(
+        text="".join(text_parts),
+        text_signature=text_signature,
+        thoughts=thoughts,
+        tool_calls=tool_calls,
+        model=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        thought_tokens=thought_tokens,
+        tool_tokens=tool_tokens,
+        total_tokens=total_tokens,
+        finish_reason=finish_reason,
+    )
+
+
+def _retry_delay(error, attempt):
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    retry_after = None
+    if headers is not None:
+        retry_after = headers.get("Retry-After") or headers.get("retry-after")
+    if retry_after is not None:
         try:
-            async with session.post(
-                url, headers=headers, json=payload, timeout=timeout
-            ) as response:
-                if response.status in RETRY_STATUSES and attempt == 1:
-                    delay = _retry_delay(response)
-                    print(f"[RESPONSE RETRY]: {response.status}, retrying in {delay:.0f}s")
-                    await asyncio.sleep(delay)
-                    continue
-                body = await response.json(content_type=None)
-                if response.status >= 400:
-                    raise ResponseError(f"HTTP {response.status}: {body}")
-                return body
-        except (aiohttp.ClientConnectionError, asyncio.TimeoutError) as error:
-            if attempt == 1 and not isinstance(error, asyncio.TimeoutError):
-                print(f"[RESPONSE RETRY]: {type(error).__name__}, retrying")
+            delay = float(retry_after)
+            return max(0.0, min(delay, RETRY_MAX_SECONDS))
+        except (TypeError, ValueError):
+            pass
+    return max(0.0, min(float(RETRY_DEFAULT_SECONDS * attempt), RETRY_MAX_SECONDS))
+
+
+async def _request_completion(system_instruction, history, allowed_tools=None) -> ModelTurn:
+    """Send one generate_content request to Google AI Studio Gemini, retrying transient errors."""
+    contents = _history_to_contents(history)
+    try:
+        config = _generate_config(system_instruction, allowed_tools=allowed_tools)
+    except ValueError as error:
+        raise ResponseError(str(error)) from error
+
+    for attempt in range(1, MAX_RETRIES + 2):
+        try:
+            response = await asyncio.wait_for(
+                gemini.response_client().aio.models.generate_content(
+                    model=GEMINI_RESPONSE_MODEL,
+                    contents=contents,
+                    config=config,
+                ),
+                timeout=RESPONSE_TIMEOUT,
+            )
+            return _parse_response(response, GEMINI_RESPONSE_MODEL)
+        except asyncio.TimeoutError as error:
+            raise ResponseError("TimeoutError: Gemini request timed out") from error
+        except genai_errors.APIError as error:
+            code = int(getattr(error, "code", 0) or 0)
+            if code in RETRY_STATUSES and attempt <= MAX_RETRIES:
+                delay = _retry_delay(error, attempt)
+                print(f"[RESPONSE RETRY]: Gemini API {code}, retrying in {delay:.0f}s")
+                await asyncio.sleep(delay)
+                continue
+            raise ResponseError(f"Gemini API {code}: {error}") from error
+        except (aiohttp.ClientConnectionError, ConnectionError, OSError) as error:
+            if attempt <= MAX_RETRIES:
+                delay = _retry_delay(error, attempt)
+                print(f"[RESPONSE RETRY]: {type(error).__name__}, retrying in {delay:.0f}s")
+                await asyncio.sleep(delay)
                 continue
             raise ResponseError(f"{type(error).__name__}: {error}") from error
-    raise ResponseError("upstream still busy after retry")
+    raise ResponseError("Gemini upstream still unavailable after retries")
 
 
 def _autonomy_kind(autonomous):
@@ -337,7 +524,7 @@ async def get_response(
     conversation uninvited (the prompt says so, and only AUTONOMY_ALLOWED_TOOLS
     are offered or allowed to run)."""
     analytics = {
-        "model": RESPONSE_MODEL,
+        "model": GEMINI_RESPONSE_MODEL,
         "input_tokens": 0,
         "output_tokens": 0,
         "thought_tokens": 0,
@@ -366,12 +553,24 @@ async def get_response(
             on_commit()
         print(f"[RESPONSE ERROR]: {type(error).__name__}: {error}")
         analytics["error"] = f"{type(error).__name__}: {error}"
-        analytics["total_tokens"] = analytics["input_tokens"] + analytics["output_tokens"]
+        if analytics["total_tokens"] == 0:
+            analytics["total_tokens"] = (
+                analytics["input_tokens"]
+                + analytics["output_tokens"]
+                + analytics["thought_tokens"]
+                + analytics["tool_tokens"]
+            )
         return [RESPONSE_FALLBACK_MESSAGE], analytics
 
     if on_commit:
         on_commit()
-    analytics["total_tokens"] = analytics["input_tokens"] + analytics["output_tokens"]
+    if analytics["total_tokens"] == 0:
+        analytics["total_tokens"] = (
+            analytics["input_tokens"]
+            + analytics["output_tokens"]
+            + analytics["thought_tokens"]
+            + analytics["tool_tokens"]
+        )
 
     # ------- ADD TO MEMORY -------
     # Store the turn's user_input and model/tool steps on the anchor message
@@ -415,13 +614,14 @@ async def _run_turn(
         message, affection, memory, **prompt_kwargs
     )
     history = list(prompt_history)
-    print(f"[MODEL]: {RESPONSE_MODEL}")
+    print(f"[MODEL]: {GEMINI_RESPONSE_MODEL}")
 
     # ------- CALL LLM -------
     all_new_steps = []
     tool_results = analytics["tool_results"]
     interim_messages = analytics["interim_messages"]
     output_text = None
+    last_finish_reason = None
     sent_interim_objects = []
     interim_token = _active_interim_messages.set(sent_interim_objects)
 
@@ -447,76 +647,54 @@ async def _run_turn(
 
     try:
         for _ in range(MAX_TOOL_ROUNDS):
-            completion = await _request_completion(
+            turn = await _request_completion(
                 system_instruction, history, allowed_tools=allowed_tools
             )
-            usage = completion.get("usage") or {}
-            round_input_tokens = int(usage.get("prompt_tokens") or 0)
-            round_output_tokens = int(usage.get("completion_tokens") or 0)
-            analytics["input_tokens"] += round_input_tokens
-            analytics["output_tokens"] += round_output_tokens
-            analytics["thought_tokens"] += int(
-                (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0
+            analytics["input_tokens"] += turn.input_tokens
+            analytics["output_tokens"] += turn.output_tokens
+            analytics["thought_tokens"] += turn.thought_tokens
+            analytics["tool_tokens"] += turn.tool_tokens
+            analytics["total_tokens"] += turn.total_tokens
+            analytics["model"] = turn.model or analytics["model"]
+            last_finish_reason = turn.finish_reason
+            print(f"[TOKENS]: INPUT: {turn.input_tokens} OUTPUT: {turn.output_tokens}")
+
+            _print_thought_summary(turn.thoughts)
+            analytics["thought_signatures"].extend(
+                thought.text for thought in turn.thoughts if thought.text
             )
-            analytics["model"] = completion.get("model") or analytics["model"]
-            print(f"[TOKENS]: INPUT: {round_input_tokens} OUTPUT: {round_output_tokens}")
 
-            if completion.get("error"):
-                raise ResponseError(f"completion error: {completion['error']}")
-            choices = completion.get("choices") or []
-            if not choices:
-                raise ResponseError(f"no choices in completion: {completion}")
-            response_message = choices[0].get("message") or {}
-            _print_thought_summary(response_message)
-            analytics["thought_signatures"].extend(_thought_summaries(response_message))
-            function_calls = response_message.get("tool_calls") or []
+            for thought in turn.thoughts:
+                thought_step = {"type": "thought"}
+                if thought.text:
+                    thought_step["summary"] = [{"type": "text", "text": thought.text}]
+                if thought.signature:
+                    thought_step["signature"] = thought.signature
+                history.append(thought_step)
+                all_new_steps.append(thought_step)
 
-            if not function_calls:
-                output_text = _reply_text(response_message.get("content"))
+            if not turn.tool_calls:
+                output_text = turn.text
                 assistant_step = {
                     "type": "assistant_message",
                     "content": [{"type": "text", "text": output_text}],
                 }
+                if turn.text_signature:
+                    assistant_step["thought_signature"] = turn.text_signature
                 history.append(assistant_step)
                 all_new_steps.append(assistant_step)
                 break
 
-            parsed_calls = []
-            for raw_tool_call in function_calls:
-                function = raw_tool_call.get("function") or {}
-                raw_args = function.get("arguments")
-                parse_error = None
-                if raw_args is None or raw_args == "":
-                    arguments = {}
-                elif isinstance(raw_args, dict):
-                    arguments = raw_args
-                else:
-                    try:
-                        decoded = json.loads(raw_args)
-                    except (json.JSONDecodeError, TypeError) as err:
-                        arguments = {}
-                        parse_error = f"malformed JSON in tool arguments: {err}"
-                    else:
-                        if isinstance(decoded, dict):
-                            arguments = decoded
-                        else:
-                            arguments = {}
-                            parse_error = (
-                                f"tool arguments must be a JSON object, got {type(decoded).__name__}"
-                            )
-                tool_call = SimpleNamespace(
-                    id=raw_tool_call.get("id"),
-                    name=function.get("name"),
-                    arguments=arguments,
-                    parse_error=parse_error,
-                )
-                parsed_calls.append(tool_call)
+            for tool_call in turn.tool_calls:
                 function_step = {
                     "type": "function_call",
-                    "id": tool_call.id,
                     "name": tool_call.name,
                     "arguments": tool_call.arguments,
                 }
+                if tool_call.id:
+                    function_step["id"] = tool_call.id
+                if tool_call.thought_signature:
+                    function_step["thought_signature"] = tool_call.thought_signature
                 history.append(function_step)
                 all_new_steps.append(function_step)
                 analytics["tool_steps"] += 1
@@ -525,8 +703,8 @@ async def _run_turn(
             # asyncio.gather; run committing calls sequentially with on_commit.
             responses = []
             index = 0
-            while index < len(parsed_calls):
-                call = parsed_calls[index]
+            while index < len(turn.tool_calls):
+                call = turn.tool_calls[index]
                 if not call.parse_error and _is_call_committing(call):
                     if on_commit:
                         on_commit()
@@ -535,8 +713,8 @@ async def _run_turn(
                     continue
 
                 batch = []
-                while index < len(parsed_calls):
-                    candidate = parsed_calls[index]
+                while index < len(turn.tool_calls):
+                    candidate = turn.tool_calls[index]
                     if not candidate.parse_error and _is_call_committing(candidate):
                         break
                     batch.append(candidate)
@@ -546,13 +724,14 @@ async def _run_turn(
                 else:
                     responses.extend(await asyncio.gather(*(run_one_tool(c) for c in batch)))
 
-            for tool_call, function_response in zip(parsed_calls, responses):
+            for tool_call, function_response in zip(turn.tool_calls, responses):
                 function_result = {
                     "type": "function_result",
                     "name": tool_call.name,
-                    "call_id": tool_call.id,
                     "result": [{"type": "text", "text": str(function_response)}],
                 }
+                if tool_call.id:
+                    function_result["call_id"] = tool_call.id
                 history.append(function_result)
                 all_new_steps.append(function_result)
                 tool_results.append({
@@ -590,5 +769,9 @@ async def _run_turn(
     # ------- PARSING -------
     output = split_reply(output_text)
     if not output and not interim_messages:
-        raise ResponseError("empty reply")
+        raise ResponseError(
+            f"empty reply (finish_reason={last_finish_reason})"
+            if last_finish_reason
+            else "empty reply"
+        )
     return output, all_new_steps
