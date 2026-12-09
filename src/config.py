@@ -18,6 +18,10 @@ GEMINI_RESPONSE_MODEL = (
 # Optional ThinkingLevel (e.g. minimal, low, medium, high, xhigh). Empty uses the model's default.
 GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "").strip().upper()
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "120"))
+# Seconds to skip a failed primary response API key when a fallback key is configured (0 = disabled).
+RESPONSE_PRIMARY_COOLDOWN_SECONDS = float(
+    os.getenv("RESPONSE_PRIMARY_COOLDOWN_SECONDS", "300")
+)
 # Gemini decision model: powers autonomy (join/reply checks), turn interruption,
 # and affection scoring via the Decisions API.
 GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-decision-1").strip()

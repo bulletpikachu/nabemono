@@ -20,6 +20,7 @@ from src.response import (
     _request_completion,
     _tool_declarations,
     get_response,
+    reset_key_cooldowns,
 )
 from src.short_term_memory import MemoryManager
 
@@ -663,6 +664,12 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        reset_key_cooldowns()
+
+    def tearDown(self):
+        reset_key_cooldowns()
+
     async def test_sends_model_system_instruction_tools_and_contents(self):
         client, generate = fake_gemini_client(
             fake_gemini_response([types.Part(text="hello")], model_version="gemini-3.5-flash-lite")
@@ -911,6 +918,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
 
         for label, error_or_response in error_cases:
             with self.subTest(case=label):
+                reset_key_cooldowns()
                 primary, primary_generate = fake_gemini_client(error_or_response)
                 fallback, fallback_generate = fake_gemini_client(
                     fake_gemini_response([types.Part(text=f"ok:{label}")])
@@ -932,6 +940,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
                 sleep_mock.assert_not_awaited()
 
         with self.subTest(case="timeout"):
+            reset_key_cooldowns()
             fallback, fallback_generate = fake_gemini_client(
                 fake_gemini_response([types.Part(text="ok:timeout")])
             )
@@ -1015,6 +1024,152 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(1, primary_generate.await_count)
         self.assertEqual(0, fallback_generate.await_count)
+
+    async def test_primary_cooldown_skips_primary_and_probes_after_expiry(self):
+        now = 1000.0
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+        primary, primary_generate = fake_gemini_client(
+            err_503,
+            fake_gemini_response([types.Part(text="primary recovered")]),
+            fake_gemini_response([types.Part(text="primary steady")]),
+        )
+        fallback, fallback_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="fallback 1")]),
+            fake_gemini_response([types.Part(text="fallback 2")]),
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("src.response.RESPONSE_PRIMARY_COOLDOWN_SECONDS", 300.0),
+            patch("src.response.time.monotonic", side_effect=lambda: now),
+            patch("builtins.print"),
+        ):
+            # First call fails on primary -> falls back and starts 300s cooldown.
+            turn1 = await _request_completion("s", [])
+            self.assertEqual("fallback 1", turn1.text)
+            self.assertEqual("GEMINI_RESPONSE_API_KEY", turn1.api_key)
+            self.assertEqual(1, primary_generate.await_count)
+            self.assertEqual(1, fallback_generate.await_count)
+
+            # Within 5 minutes -> skips primary completely and goes straight to fallback.
+            now = 1200.0
+            turn2 = await _request_completion("s", [])
+            self.assertEqual("fallback 2", turn2.text)
+            self.assertEqual("GEMINI_RESPONSE_API_KEY", turn2.api_key)
+            self.assertEqual(1, primary_generate.await_count)
+            self.assertEqual(2, fallback_generate.await_count)
+
+            # After 5 minutes -> probes primary again; succeeds and stays on primary.
+            now = 1300.0
+            turn3 = await _request_completion("s", [])
+            self.assertEqual("primary recovered", turn3.text)
+            self.assertEqual("GOOGLE_API_KEY", turn3.api_key)
+            self.assertEqual(2, primary_generate.await_count)
+            self.assertEqual(2, fallback_generate.await_count)
+
+            turn4 = await _request_completion("s", [])
+            self.assertEqual("primary steady", turn4.text)
+            self.assertEqual("GOOGLE_API_KEY", turn4.api_key)
+            self.assertEqual(3, primary_generate.await_count)
+            self.assertEqual(2, fallback_generate.await_count)
+
+    async def test_primary_cooldown_rearms_if_probe_fails_again(self):
+        now = 1000.0
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+        primary, primary_generate = fake_gemini_client(err_503, err_503)
+        fallback, fallback_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="fallback 1")]),
+            fake_gemini_response([types.Part(text="fallback 2")]),
+            fake_gemini_response([types.Part(text="fallback 3")]),
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("src.response.RESPONSE_PRIMARY_COOLDOWN_SECONDS", 300.0),
+            patch("src.response.time.monotonic", side_effect=lambda: now),
+            patch("builtins.print"),
+        ):
+            await _request_completion("s", [])
+            self.assertEqual(1, primary_generate.await_count)
+
+            # Probe after cooldown expires -> fails again, re-arms cooldown.
+            now = 1300.0
+            turn2 = await _request_completion("s", [])
+            self.assertEqual("fallback 2", turn2.text)
+            self.assertEqual(2, primary_generate.await_count)
+
+            # Subsequent call within new 5-minute window skips primary again.
+            now = 1500.0
+            turn3 = await _request_completion("s", [])
+            self.assertEqual("fallback 3", turn3.text)
+            self.assertEqual(2, primary_generate.await_count)
+            self.assertEqual(3, fallback_generate.await_count)
+
+    async def test_primary_cooldown_disabled_when_zero(self):
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+        primary, primary_generate = fake_gemini_client(
+            err_503,
+            fake_gemini_response([types.Part(text="primary ok")]),
+        )
+        fallback, fallback_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="fallback ok")]),
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("src.response.RESPONSE_PRIMARY_COOLDOWN_SECONDS", 0.0),
+            patch("builtins.print"),
+        ):
+            turn1 = await _request_completion("s", [])
+            turn2 = await _request_completion("s", [])
+
+        self.assertEqual("fallback ok", turn1.text)
+        self.assertEqual("primary ok", turn2.text)
+        self.assertEqual(2, primary_generate.await_count)
+        self.assertEqual(1, fallback_generate.await_count)
+
+    async def test_cooldown_never_skips_sole_client(self):
+        now = 1000.0
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high demand"}})
+        primary, primary_generate = fake_gemini_client(
+            err_503,
+            fake_gemini_response([types.Part(text="only client ok")]),
+        )
+        fallback, _ = fake_gemini_client(
+            fake_gemini_response([types.Part(text="fallback ok")]),
+        )
+        with (
+            patch("src.response.RESPONSE_PRIMARY_COOLDOWN_SECONDS", 300.0),
+            patch("src.response.time.monotonic", side_effect=lambda: now),
+            patch("builtins.print"),
+        ):
+            with patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ):
+                await _request_completion("s", [])
+
+            # Even while GOOGLE_API_KEY is cooling down, if it's the only client it must still be used.
+            now = 1010.0
+            with patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary)],
+            ):
+                turn = await _request_completion("s", [])
+
+        self.assertEqual("only client ok", turn.text)
+        self.assertEqual(2, primary_generate.await_count)
 
 
 class GeminiClientKeyTests(unittest.TestCase):

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import contextvars
 import json
+import time
 from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
 
@@ -15,6 +16,7 @@ from src.config import (
     GEMINI_THINKING_LEVEL,
     RESPONSE_FALLBACK_MESSAGE,
     RESPONSE_MAX_TOOL_ROUNDS,
+    RESPONSE_PRIMARY_COOLDOWN_SECONDS,
     RESPONSE_TIMEOUT,
     RESPONSE_TOOL_LIMIT_MESSAGE,
 )
@@ -29,6 +31,14 @@ RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_RETRIES = 2
 RETRY_DEFAULT_SECONDS = 2
 RETRY_MAX_SECONDS = 30
+
+# Monotonic deadline per API key env name while cooling down after a fallback error.
+_key_cooldown_until: dict[str, float] = {}
+
+
+def reset_key_cooldowns() -> None:
+    """Clear any active primary-key fallback cooldowns."""
+    _key_cooldown_until.clear()
 
 # Per-turn tracker for sent interim Discord messages so an interrupt cancellation
 # can delete them cleanly without making interim_message block interruption.
@@ -500,6 +510,18 @@ async def _request_completion(system_instruction, history, allowed_tools=None) -
     clients = gemini.response_clients()
     for index, (key_name, client) in enumerate(clients):
         has_fallback = index + 1 < len(clients)
+        now = time.monotonic()
+        if has_fallback:
+            cooldown_until = _key_cooldown_until.get(key_name, 0.0)
+            if cooldown_until > now:
+                remaining = cooldown_until - now
+                next_key_name = clients[index + 1][0]
+                print(
+                    f"[RESPONSE FALLBACK]: skipping {key_name} "
+                    f"(cooldown {remaining:.0f}s remaining), using {next_key_name}"
+                )
+                continue
+            _key_cooldown_until.pop(key_name, None)
         try:
             turn = await _request_with_client(
                 client,
@@ -513,8 +535,14 @@ async def _request_completion(system_instruction, history, allowed_tools=None) -
             if not has_fallback:
                 raise
             next_key_name = clients[index + 1][0]
+            cooldown_note = ""
+            if RESPONSE_PRIMARY_COOLDOWN_SECONDS > 0:
+                _key_cooldown_until[key_name] = time.monotonic() + RESPONSE_PRIMARY_COOLDOWN_SECONDS
+                cooldown_note = (
+                    f" (cooling down {key_name} for {RESPONSE_PRIMARY_COOLDOWN_SECONDS:.0f}s)"
+                )
             print(
-                f"[RESPONSE FALLBACK]: {key_name} failed ({error}), retrying with {next_key_name}"
+                f"[RESPONSE FALLBACK]: {key_name} failed ({error}), retrying with {next_key_name}{cooldown_note}"
             )
     raise ResponseError("No Gemini response client configured")
 
