@@ -18,8 +18,8 @@ GEMINI_RESPONSE_MODEL = (
 # Optional ThinkingLevel (e.g. minimal, low, medium, high, xhigh). Empty uses the model's default.
 GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "").strip().upper()
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "120"))
-# Autonomous replies: in nabemono's channels (CHANNEL_ID) a Gemini decision
-# model watches the conversation and decides whether nabemono should join in uninvited.
+# Gemini decision model: powers autonomy (join/reply checks), turn interruption,
+# and affection scoring via the Decisions API.
 GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-decision-1").strip()
 # Decide once a channel has been quiet this long; a nonstop channel is still
 # checked at least every AUTONOMY_MAX_WAIT_SECONDS.
@@ -69,8 +69,7 @@ RESPONSE_FALLBACK_MESSAGE = (
     os.getenv("RESPONSE_FALLBACK_MESSAGE")
     or "ugh my brain just glitched.. try again in a bit?"
 )
-# Gemini also handles the side jobs: affection scoring and image descriptions.
-GEMINI_AFFECTION_MODEL = (os.getenv("GEMINI_AFFECTION_MODEL") or "gemini-3.5-flash-lite").strip()
+# Gemini model for image descriptions (used in describe mode).
 GEMINI_VISION_MODEL = (os.getenv("GEMINI_VISION_MODEL") or "gemini-3.5-flash-lite").strip()
 # How the response model gets images: "native" attaches the image itself directly
 # to Gemini; "describe" sends Gemini's text description in each image's place.

@@ -1,17 +1,7 @@
-You are an message analyzer for a Discord AI bot named nabemono.
+How kind and respectful is the user's Discord message above toward nabemono, a Discord AI bot?
 
-Your job is to a user's message and judge how kind and respectful the user was toward nabemono.
-
-Respond with EXACTLY one integer from -10 to 10.
-Most interactions should score within -2 to 2.
-- -2 means the user was particularly rude.
-- 0 means the user was neutral.
-- 2 means the user was reasonably polite, saying things like "please" or "thank you".
-
-Scores higher or lower than -2 or 2 mean that the user's message was particularly rude or kind, either in the form of an explicit insult or compliment. 
-Do not add explanations, punctuation, or any extra words.
-
-Chat History:
-{message}
-
-Output:
+Judge the user's tone and treatment of nabemono:
+- Most everyday questions, requests, and casual chat are neutral, including complaints or profanity aimed at something other than nabemono.
+- Being courteous or appreciative, such as saying "please" or "thank you", is polite.
+- Being curt, dismissive, impatient, or unfriendly toward nabemono is rude.
+- Reserve the highest and lowest levels for explicit compliments, heartfelt affection, or explicit insults and hostility directed at nabemono.
