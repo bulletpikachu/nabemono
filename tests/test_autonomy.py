@@ -544,6 +544,142 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("300", options[-1])
         self.assertEqual("46", options[0])
 
+    async def test_decide_attaches_target_probabilities_without_changing_parse_decision(self):
+        result = SimpleNamespace(answers={
+            "respond": SimpleNamespace(type="noul", noul=0.72, confidence=0.72),
+            "target": SimpleNamespace(
+                type="choice",
+                choice="2",
+                probabilities={"1": 0.25, "2": 0.75, "bad": "nan"},
+                confidence=0.75,
+            ),
+        })
+        with patch("src.gemini.decide", new=AsyncMock(return_value=result)):
+            decision = await autonomy.decide([msg(1, "alice", "hey"), msg(2, "bob", "hi")])
+
+        self.assertEqual({"1": 0.25, "2": 0.75}, decision["target_probabilities"])
+        self.assertEqual(0.72, decision["confidence"])
+        self.assertEqual("2", decision["target_message_id"])
+
+
+class DecisionRecordingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.patches = [
+            patch.object(autonomy, "AUTONOMY_MIN_CONFIDENCE", 0.5),
+            patch.object(autonomy, "AUTONOMY_REPLY_MIN_CONFIDENCE", 0.7),
+            patch("builtins.print"),
+        ]
+        for p in self.patches:
+            p.start()
+        self.messages = [msg(1, "alice", "anyone know?"), msg(2, "bob", "hm")]
+        self.memory = FakeMemory(self.messages)
+
+    async def asyncTearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+
+    async def test_records_reply_stay_quiet_and_skipped_outcomes(self):
+        recorded = []
+        respond = AsyncMock()
+
+        async def decide_reply(messages, kind, replying_to_bot):
+            return {
+                "respond": True,
+                "confidence": 0.88,
+                "reason": "p(yes)=0.88, target p=0.75",
+                "target_message_id": "1",
+                "target_probabilities": {"1": 0.75, "2": 0.25},
+            }
+
+        manager = AutonomyManager(
+            self.memory, respond, channel_ids={10}, decide_fn=decide_reply, on_decision=recorded.append
+        )
+        await manager.check(10, kind=autonomy.JOIN)
+        self.assertEqual(1, len(recorded))
+        self.assertEqual("reply", recorded[0].outcome)
+        self.assertTrue(recorded[0].acted)
+        self.assertEqual(2, recorded[0].message_id)
+        self.assertEqual(1, recorded[0].target_message_id)
+        self.assertEqual(0.75, recorded[0].target_probability)
+        self.assertEqual(0.25, recorded[0].message_target_probability)
+        self.assertEqual(0.88, recorded[0].confidence)
+        self.assertEqual(0.5, recorded[0].threshold)
+
+        async def decide_quiet(messages, kind, replying_to_bot):
+            return {
+                "respond": False,
+                "confidence": 0.31,
+                "reason": "p(yes)=0.31",
+                "target_message_id": "",
+            }
+
+        manager.decide = decide_quiet
+        await manager.check(10, kind=autonomy.REPLY)
+        self.assertEqual(2, len(recorded))
+        self.assertEqual("stay quiet", recorded[1].outcome)
+        self.assertFalse(recorded[1].acted)
+        self.assertEqual(0.7, recorded[1].threshold)
+
+        async def decide_mention(messages, kind, replying_to_bot):
+            manager.mention_reply_started(10)
+            manager.mention_reply_finished(10)
+            return {
+                "respond": True,
+                "confidence": 0.9,
+                "reason": "p(yes)=0.90",
+                "target_message_id": "2",
+            }
+
+        manager.decide = decide_mention
+        await manager.check(10, kind=autonomy.JOIN)
+        self.assertEqual(3, len(recorded))
+        self.assertEqual("skipped (mention)", recorded[2].outcome)
+        self.assertFalse(recorded[2].acted)
+
+        async def decide_moved_on(messages, kind, replying_to_bot):
+            self.memory.messages.append(msg(3, "carol", "never mind"))
+            return {
+                "respond": True,
+                "confidence": 0.85,
+                "reason": "p(yes)=0.85",
+                "target_message_id": "2",
+            }
+
+        manager.decide = decide_moved_on
+        await manager.check(10, kind=autonomy.JOIN)
+        self.assertEqual(4, len(recorded))
+        self.assertEqual("skipped (moved on)", recorded[3].outcome)
+        self.assertFalse(recorded[3].acted)
+        self.assertEqual(2, recorded[3].message_id)
+
+    async def test_skips_recording_on_error_or_none_and_survives_recorder_failure(self):
+        recorded = []
+        respond = AsyncMock()
+        manager = AutonomyManager(
+            self.memory,
+            respond,
+            channel_ids={10},
+            decide_fn=AsyncMock(side_effect=RuntimeError("boom")),
+            on_decision=recorded.append,
+        )
+        await manager.check(10)
+        manager.decide = AsyncMock(return_value=None)
+        await manager.check(10)
+        self.assertEqual([], recorded)
+
+        def broken_recorder(record):
+            raise OSError("disk full")
+
+        manager = AutonomyManager(
+            self.memory,
+            respond,
+            channel_ids={10},
+            decide_fn=AsyncMock(return_value=yes("2", 0.9)),
+            on_decision=broken_recorder,
+        )
+        await manager.check(10)
+        respond.assert_awaited_once_with(self.messages[1], "join")
+
 
 class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
     def test_tool_definitions_can_be_limited(self):

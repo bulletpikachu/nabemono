@@ -320,6 +320,44 @@ class HybridToolCallingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("visit_page", fr.name)
         self.assertEqual(result, fr.response)
 
+    async def test_records_api_key_in_analytics_single_and_multi_round(self):
+        message = self.make_message()
+
+        single_turn = ModelTurn(text="one key.", api_key="GOOGLE_API_KEY")
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch("src.response._request_completion", new=AsyncMock(return_value=single_turn)),
+            patch("builtins.print"),
+        ):
+            _, single_analytics = await get_response(message)
+
+        self.assertEqual("GOOGLE_API_KEY", single_analytics["api_key"])
+
+        round1 = ModelTurn(
+            tool_calls=[ToolCall(id="c1", name="web_search", arguments={"query": "x"})],
+            api_key="GOOGLE_API_KEY",
+        )
+        round2 = ModelTurn(
+            tool_calls=[ToolCall(id="c2", name="web_search", arguments={"query": "y"})],
+            api_key="GEMINI_RESPONSE_API_KEY",
+        )
+        round3 = ModelTurn(
+            text="done.",
+            api_key="GOOGLE_API_KEY",
+        )
+        with (
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch(
+                "src.response._request_completion",
+                new=AsyncMock(side_effect=[round1, round2, round3]),
+            ),
+            patch("src.response.execute_tool_call", new=AsyncMock(return_value="ok")),
+            patch("builtins.print"),
+        ):
+            _, multi_analytics = await get_response(message)
+
+        self.assertEqual("GOOGLE_API_KEY, GEMINI_RESPONSE_API_KEY", multi_analytics["api_key"])
+
 
 class FallbackTests(unittest.IsolatedAsyncioTestCase):
     def make_message(self):
@@ -630,7 +668,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
             fake_gemini_response([types.Part(text="hello")], model_version="gemini-3.5-flash-lite")
         )
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("src.response.GEMINI_RESPONSE_MODEL", "gemini-3.5-flash-lite"),
             patch("src.response.GEMINI_THINKING_LEVEL", ""),
             patch("src.vision.RESPONSE_IMAGE_MODE", "describe"),
@@ -661,7 +699,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
             fake_gemini_response([types.Part(text="ok2")]),
         )
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("builtins.print"),
         ):
             with patch("src.response.GEMINI_THINKING_LEVEL", "HIGH"):
@@ -678,7 +716,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_allowed_tools_omits_tools_and_tool_config(self):
         client, generate = fake_gemini_client(fake_gemini_response([types.Part(text="ok")]))
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("builtins.print"),
         ):
             await _request_completion("s", [], allowed_tools=set())
@@ -700,7 +738,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
             fake_gemini_response([types.Part(text="third try")]),
         )
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("src.response.RETRY_DEFAULT_SECONDS", 0),
             patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep_mock,
             patch("builtins.print"),
@@ -715,7 +753,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
         err = genai_errors.APIError(503, {"error": {"message": "busy"}})
         client, generate = fake_gemini_client(err, err, err)
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("src.response.MAX_RETRIES", 2),
             patch("src.response.asyncio.sleep", new=AsyncMock()),
             patch("builtins.print"),
@@ -729,7 +767,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
         err = genai_errors.APIError(400, {"error": {"message": "bad request"}})
         client, generate = fake_gemini_client(err)
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("builtins.print"),
         ):
             with self.assertRaisesRegex(ResponseError, "Gemini API 400"):
@@ -743,7 +781,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
             fake_gemini_response([types.Part(text="recovered")]),
         )
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("src.response.RETRY_DEFAULT_SECONDS", 0),
             patch("src.response.asyncio.sleep", new=AsyncMock()),
             patch("builtins.print"),
@@ -759,7 +797,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
 
         client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=sleepy)))
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("src.response.RESPONSE_TIMEOUT", 0.05),
             patch("builtins.print"),
         ):
@@ -769,15 +807,218 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_propagates(self):
         client, _ = fake_gemini_client(asyncio.CancelledError())
         with (
-            patch.object(gemini, "response_client", return_value=client),
+            patch.object(gemini, "response_clients", return_value=[("GOOGLE_API_KEY", client)]),
             patch("builtins.print"),
         ):
             with self.assertRaises(asyncio.CancelledError):
                 await _request_completion("s", [])
 
+    async def test_primary_success_does_not_call_fallback(self):
+        primary, primary_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="primary ok")])
+        )
+        fallback, fallback_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="fallback ok")])
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("builtins.print"),
+        ):
+            turn = await _request_completion("s", [])
+
+        self.assertEqual("primary ok", turn.text)
+        self.assertEqual("GOOGLE_API_KEY", turn.api_key)
+        self.assertEqual(1, primary_generate.await_count)
+        self.assertEqual(0, fallback_generate.await_count)
+
+    async def test_falls_back_immediately_on_429_rate_limit(self):
+        err_429 = genai_errors.APIError(429, {"error": {"message": "rate limited"}})
+        primary, primary_generate = fake_gemini_client(err_429)
+        fallback, fallback_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="paid ok")])
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep_mock,
+            patch("builtins.print") as print_mock,
+        ):
+            turn = await _request_completion("s", [])
+
+        self.assertEqual("paid ok", turn.text)
+        self.assertEqual("GEMINI_RESPONSE_API_KEY", turn.api_key)
+        self.assertEqual(1, primary_generate.await_count)
+        self.assertEqual(1, fallback_generate.await_count)
+        sleep_mock.assert_not_awaited()
+        fallback_logs = [
+            " ".join(str(arg) for arg in call.args)
+            for call in print_mock.call_args_list
+            if call.args and "[RESPONSE FALLBACK]" in str(call.args[0])
+        ]
+        self.assertEqual(1, len(fallback_logs))
+        self.assertIn("GOOGLE_API_KEY", fallback_logs[0])
+        self.assertIn("GEMINI_RESPONSE_API_KEY", fallback_logs[0])
+
+    async def test_falls_back_immediately_on_503_high_traffic(self):
+        err_503 = genai_errors.APIError(503, {"error": {"message": "high traffic"}})
+        primary, primary_generate = fake_gemini_client(err_503)
+        fallback, fallback_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="fallback ok")])
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep_mock,
+            patch("builtins.print"),
+        ):
+            turn = await _request_completion("s", [])
+
+        self.assertEqual("fallback ok", turn.text)
+        self.assertEqual(1, primary_generate.await_count)
+        self.assertEqual(1, fallback_generate.await_count)
+        sleep_mock.assert_not_awaited()
+
+    async def test_falls_back_immediately_on_other_errors(self):
+        async def sleepy(**kwargs):
+            await asyncio.Event().wait()
+
+        sleepy_primary = SimpleNamespace(
+            aio=SimpleNamespace(models=SimpleNamespace(generate_content=sleepy))
+        )
+        empty_candidates_response = SimpleNamespace(
+            candidates=[],
+            prompt_feedback="SAFETY",
+            usage_metadata=None,
+            model_version="gemini-test",
+        )
+        error_cases = [
+            ("api_400", genai_errors.APIError(400, {"error": {"message": "bad request"}})),
+            ("api_403", genai_errors.APIError(403, {"error": {"message": "forbidden"}})),
+            ("connection", ConnectionError("reset")),
+            ("runtime", RuntimeError("unexpected")),
+            ("empty_candidates", empty_candidates_response),
+        ]
+
+        for label, error_or_response in error_cases:
+            with self.subTest(case=label):
+                primary, primary_generate = fake_gemini_client(error_or_response)
+                fallback, fallback_generate = fake_gemini_client(
+                    fake_gemini_response([types.Part(text=f"ok:{label}")])
+                )
+                with (
+                    patch.object(
+                        gemini,
+                        "response_clients",
+                        return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+                    ),
+                    patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep_mock,
+                    patch("builtins.print"),
+                ):
+                    turn = await _request_completion("s", [])
+
+                self.assertEqual(f"ok:{label}", turn.text)
+                self.assertEqual(1, primary_generate.await_count)
+                self.assertEqual(1, fallback_generate.await_count)
+                sleep_mock.assert_not_awaited()
+
+        with self.subTest(case="timeout"):
+            fallback, fallback_generate = fake_gemini_client(
+                fake_gemini_response([types.Part(text="ok:timeout")])
+            )
+            with (
+                patch.object(
+                    gemini,
+                    "response_clients",
+                    return_value=[("GOOGLE_API_KEY", sleepy_primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+                ),
+                patch("src.response.RESPONSE_TIMEOUT", 0.05),
+                patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep_mock,
+                patch("builtins.print"),
+            ):
+                turn = await _request_completion("s", [])
+
+            self.assertEqual("ok:timeout", turn.text)
+            self.assertEqual(1, fallback_generate.await_count)
+            sleep_mock.assert_not_awaited()
+
+    async def test_fallback_retries_transient_error_and_succeeds(self):
+        err_429 = genai_errors.APIError(429, {"error": {"message": "rate limited"}})
+        err_503 = genai_errors.APIError(503, {"error": {"message": "busy"}})
+        primary, primary_generate = fake_gemini_client(err_429)
+        fallback, fallback_generate = fake_gemini_client(
+            err_503,
+            fake_gemini_response([types.Part(text="recovered on fallback")]),
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("src.response.RETRY_DEFAULT_SECONDS", 1),
+            patch("src.response.asyncio.sleep", new=AsyncMock()) as sleep_mock,
+            patch("builtins.print"),
+        ):
+            turn = await _request_completion("s", [])
+
+        self.assertEqual("recovered on fallback", turn.text)
+        self.assertEqual(1, primary_generate.await_count)
+        self.assertEqual(2, fallback_generate.await_count)
+        self.assertEqual([1.0], [call.args[0] for call in sleep_mock.await_args_list])
+
+    async def test_fallback_raises_after_exhausting_retries(self):
+        err_429 = genai_errors.APIError(429, {"error": {"message": "rate limited"}})
+        err_503 = genai_errors.APIError(503, {"error": {"message": "busy"}})
+        primary, primary_generate = fake_gemini_client(err_429)
+        fallback, fallback_generate = fake_gemini_client(err_503, err_503, err_503)
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("src.response.MAX_RETRIES", 2),
+            patch("src.response.asyncio.sleep", new=AsyncMock()),
+            patch("builtins.print"),
+        ):
+            with self.assertRaisesRegex(ResponseError, "Gemini API 503"):
+                await _request_completion("s", [])
+
+        self.assertEqual(1, primary_generate.await_count)
+        self.assertEqual(3, fallback_generate.await_count)
+
+    async def test_cancellation_on_primary_propagates_without_calling_fallback(self):
+        primary, primary_generate = fake_gemini_client(asyncio.CancelledError())
+        fallback, fallback_generate = fake_gemini_client(
+            fake_gemini_response([types.Part(text="should not run")])
+        )
+        with (
+            patch.object(
+                gemini,
+                "response_clients",
+                return_value=[("GOOGLE_API_KEY", primary), ("GEMINI_RESPONSE_API_KEY", fallback)],
+            ),
+            patch("builtins.print"),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await _request_completion("s", [])
+
+        self.assertEqual(1, primary_generate.await_count)
+        self.assertEqual(0, fallback_generate.await_count)
+
 
 class GeminiClientKeyTests(unittest.TestCase):
-    def test_uses_separate_response_key_when_set(self):
+    def test_uses_google_key_first_and_response_key_as_fallback(self):
         with (
             patch.object(gemini, "_client", None),
             patch.object(gemini, "_response_client", None),
@@ -787,13 +1028,19 @@ class GeminiClientKeyTests(unittest.TestCase):
         ):
             general = gemini.client()
             resp = gemini.response_client()
+            fallback = gemini.response_fallback_client()
+            clients = gemini.response_clients()
+            clients_again = gemini.response_clients()
 
-        self.assertIsNot(general, resp)
+        self.assertIs(general, resp)
+        self.assertIsNot(general, fallback)
         self.assertEqual("general-key", general.api_key)
-        self.assertEqual("response-key", resp.api_key)
+        self.assertEqual("response-key", fallback.api_key)
+        self.assertEqual([("GOOGLE_API_KEY", general), ("GEMINI_RESPONSE_API_KEY", fallback)], clients)
+        self.assertEqual(clients, clients_again)
         self.assertEqual(2, client_cls.call_count)
 
-    def test_falls_back_to_google_api_key_when_response_key_unset(self):
+    def test_uses_only_google_key_when_response_key_unset(self):
         with (
             patch.object(gemini, "_client", None),
             patch.object(gemini, "_response_client", None),
@@ -803,9 +1050,45 @@ class GeminiClientKeyTests(unittest.TestCase):
         ):
             general = gemini.client()
             resp = gemini.response_client()
+            fallback = gemini.response_fallback_client()
+            clients = gemini.response_clients()
 
         self.assertIs(general, resp)
-        self.assertEqual("general-key", resp.api_key)
+        self.assertIsNone(fallback)
+        self.assertEqual([("GOOGLE_API_KEY", general)], clients)
+        self.assertEqual(1, client_cls.call_count)
+
+    def test_deduplicates_when_both_keys_match(self):
+        with (
+            patch.object(gemini, "_client", None),
+            patch.object(gemini, "_response_client", None),
+            patch.object(gemini, "GOOGLE_API_KEY", " same-key "),
+            patch.object(gemini, "GEMINI_RESPONSE_API_KEY", "same-key"),
+            patch("google.genai.Client", side_effect=lambda api_key: SimpleNamespace(api_key=api_key)) as client_cls,
+        ):
+            general = gemini.client()
+            fallback = gemini.response_fallback_client()
+            clients = gemini.response_clients()
+
+        self.assertIsNone(fallback)
+        self.assertEqual([("GOOGLE_API_KEY", general)], clients)
+        self.assertEqual(1, client_cls.call_count)
+
+    def test_uses_response_key_directly_when_google_key_unset_or_blank(self):
+        with (
+            patch.object(gemini, "_client", None),
+            patch.object(gemini, "_response_client", None),
+            patch.object(gemini, "GOOGLE_API_KEY", "  "),
+            patch.object(gemini, "GEMINI_RESPONSE_API_KEY", "response-key"),
+            patch("google.genai.Client", side_effect=lambda api_key: SimpleNamespace(api_key=api_key)) as client_cls,
+        ):
+            resp = gemini.response_client()
+            fallback = gemini.response_fallback_client()
+            clients = gemini.response_clients()
+
+        self.assertEqual("response-key", resp.api_key)
+        self.assertIsNone(fallback)
+        self.assertEqual([("GEMINI_RESPONSE_API_KEY", resp)], clients)
         self.assertEqual(1, client_cls.call_count)
 
 

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from src.config import RESPONSE_ANALYTICS_PATH
+from src.config import AUTONOMY_ANALYTICS_PATH, RESPONSE_ANALYTICS_PATH
 
 
 @dataclass
@@ -29,6 +29,7 @@ class ResponseAnalytics:
     thought_signatures: list[str] = field(default_factory=list)
     tool_results: list[dict] = field(default_factory=list)
     is_interim: bool = False     # True when this Discord message was sent mid-turn via interim_message
+    api_key: str = ""            # Env var name of the Gemini API key used (never the secret value)
 
 
 class ResponseAnalyticsStore:
@@ -103,6 +104,7 @@ class ResponseAnalyticsStore:
             "thought_signatures": analytics.thought_signatures,
             "tool_results": analytics.tool_results,
             "is_interim": analytics.is_interim,
+            "api_key": analytics.api_key,
         }
 
     @staticmethod
@@ -130,6 +132,117 @@ class ResponseAnalyticsStore:
             thought_signatures=list(data.get("thought_signatures") or []),
             tool_results=list(data.get("tool_results") or []),
             is_interim=bool(data.get("is_interim", False)),
+            api_key=str(data.get("api_key") or ""),
+        )
+
+    @staticmethod
+    def _json_default(value):
+        if isinstance(value, datetime):
+            return value.isoformat()
+        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+@dataclass
+class AutonomyDecisionRecord:
+    message_id: int
+    channel_id: int
+    kind: str
+    model: str
+    timestamp: datetime
+    respond: bool
+    confidence: float
+    threshold: float
+    acted: bool
+    outcome: str
+    target_message_id: Optional[int] = None
+    target_probability: Optional[float] = None
+    message_target_probability: Optional[float] = None
+    reason: str = ""
+
+
+class AutonomyAnalyticsStore:
+    def __init__(self, path: Optional[str | Path] = None):
+        self.path = Path(path or AUTONOMY_ANALYTICS_PATH)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def append(self, record: AutonomyDecisionRecord) -> None:
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(self._to_dict(record), default=self._json_default) + "\n")
+
+    def load(self) -> list[AutonomyDecisionRecord]:
+        if not self.path.exists():
+            return []
+
+        records = []
+        with self.path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                records.append(self._from_dict(json.loads(line)))
+        return records
+
+    def find_by_message_id(self, message_id: int) -> list[AutonomyDecisionRecord]:
+        target_id = int(message_id)
+        return [
+            record
+            for record in self.load()
+            if record.message_id == target_id
+            or (record.acted and record.target_message_id == target_id)
+        ]
+
+    @staticmethod
+    def _to_dict(record: AutonomyDecisionRecord) -> dict:
+        return {
+            "message_id": record.message_id,
+            "channel_id": record.channel_id,
+            "kind": record.kind,
+            "model": record.model,
+            "timestamp": record.timestamp.isoformat(),
+            "respond": record.respond,
+            "confidence": record.confidence,
+            "threshold": record.threshold,
+            "acted": record.acted,
+            "outcome": record.outcome,
+            "target_message_id": record.target_message_id,
+            "target_probability": record.target_probability,
+            "message_target_probability": record.message_target_probability,
+            "reason": record.reason,
+        }
+
+    @staticmethod
+    def _from_dict(data: dict) -> AutonomyDecisionRecord:
+        timestamp = data.get("timestamp")
+        if isinstance(timestamp, str):
+            timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+        elif timestamp is None:
+            timestamp = datetime.now(timezone.utc)
+
+        target_message_id = data.get("target_message_id")
+        target_probability = data.get("target_probability")
+        message_target_probability = data.get("message_target_probability")
+
+        return AutonomyDecisionRecord(
+            message_id=int(data["message_id"]),
+            channel_id=int(data["channel_id"]),
+            kind=str(data["kind"]),
+            model=str(data.get("model") or ""),
+            timestamp=timestamp,
+            respond=bool(data["respond"]),
+            confidence=float(data["confidence"]),
+            threshold=float(data["threshold"]),
+            acted=bool(data["acted"]),
+            outcome=str(data.get("outcome") or ""),
+            target_message_id=int(target_message_id) if target_message_id is not None else None,
+            target_probability=float(target_probability) if target_probability is not None else None,
+            message_target_probability=(
+                float(message_target_probability)
+                if message_target_probability is not None
+                else None
+            ),
+            reason=str(data.get("reason") or ""),
         )
 
     @staticmethod

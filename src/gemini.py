@@ -16,16 +16,43 @@ def client():
     return _client
 
 
-def response_client():
-    """Gemini client for responses; uses GEMINI_RESPONSE_API_KEY, falling back to GOOGLE_API_KEY."""
-    if not GEMINI_RESPONSE_API_KEY:
-        return client()
+def _fallback_response_client():
     global _response_client
     if _response_client is None:
         from google import genai
 
-        _response_client = genai.Client(api_key=GEMINI_RESPONSE_API_KEY)
+        _response_client = genai.Client(api_key=GEMINI_RESPONSE_API_KEY.strip())
     return _response_client
+
+
+def response_client():
+    """Primary Gemini client for responses (GOOGLE_API_KEY, or GEMINI_RESPONSE_API_KEY if GOOGLE_API_KEY is unset/blank)."""
+    if (GOOGLE_API_KEY or "").strip():
+        return client()
+    if (GEMINI_RESPONSE_API_KEY or "").strip():
+        return _fallback_response_client()
+    return client()
+
+
+def response_fallback_client():
+    """Fallback Gemini client for responses using GEMINI_RESPONSE_API_KEY when distinct from GOOGLE_API_KEY."""
+    primary_key = (GOOGLE_API_KEY or "").strip()
+    fallback_key = (GEMINI_RESPONSE_API_KEY or "").strip()
+    if not primary_key or not fallback_key or fallback_key == primary_key:
+        return None
+    return _fallback_response_client()
+
+
+def response_clients():
+    """Return ordered (env_name, client) pairs to try for responses."""
+    primary_key = (GOOGLE_API_KEY or "").strip()
+    fallback_key = (GEMINI_RESPONSE_API_KEY or "").strip()
+    primary_label = "GEMINI_RESPONSE_API_KEY" if (not primary_key and fallback_key) else "GOOGLE_API_KEY"
+    clients = [(primary_label, response_client())]
+    fallback = response_fallback_client()
+    if fallback is not None and fallback is not clients[0][1]:
+        clients.append(("GEMINI_RESPONSE_API_KEY", fallback))
+    return clients
 
 
 def generate_config(*, max_output_tokens, thinking_level="MINIMAL", temperature=0.2, json_schema=None):

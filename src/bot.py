@@ -21,7 +21,7 @@ from src.response import get_response
 from src.autonomy import AutonomyManager
 from src.turns import TurnCoordinator
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
-from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
+from src.analytics import AutonomyAnalyticsStore, ResponseAnalytics, ResponseAnalyticsStore
 from src.web import WebServer
 from src.persona.service import persona_store
 from src.reminders import reminder_scheduler
@@ -71,9 +71,11 @@ client = NabemonoBot()
 register_canvas_commands(client)
 
 response_memory = MemoryManager(max_messages=RESPONSE_HISTORY_MESSAGES, describe_images=True)
+autonomy_analytics_store = AutonomyAnalyticsStore()
 autonomy = AutonomyManager(
     response_memory,
     respond=lambda target, kind: turn_coordinator.submit_autonomous(target, kind),
+    on_decision=autonomy_analytics_store.append,
 )
 turn_coordinator = TurnCoordinator(
     response_memory,
@@ -129,6 +131,7 @@ def _store_response_analytics(
         thought_signatures=analytics_info["thought_signatures"],
         tool_results=analytics_info["tool_results"],
         is_interim=is_interim,
+        api_key=analytics_info.get("api_key", ""),
     )
     analytics_store.append(record)
 
@@ -247,6 +250,58 @@ async def analytics(interaction: discord.Interaction, limit: int = 5):
     await interaction.response.send_message("\n".join(lines))
 
 
+def _format_info_message(record):
+    return (
+        f"```Message #{record.message_id}\n"
+        f"{'Interim: yes\n' if record.is_interim else ''}"
+        f"Requested by #{record.request_message_id}\n"
+        f"Completed by {record.model}\n"
+        f"Key: {record.api_key or 'unknown'}\n\n"
+        f"Input: {record.input_tokens}\n"
+        f"Output: {record.output_tokens}\n"
+        f"Thought: {record.thought_tokens}\n"
+        f"Tool: {record.tool_tokens}\n"
+        f"Total: {record.total_tokens}\n\n"
+        f"{record.tool_steps} function calls\n"
+        f"Latency: {record.latency_ms}ms\n```"
+    )
+
+
+def _format_autonomy_info_message(message_id, records):
+    lines = [f"Message #{message_id} autonomy"]
+    models = list(dict.fromkeys(record.model for record in records if record.model))
+    if models:
+        lines.append(f"Model: {', '.join(models)}")
+
+    for record in records:
+        lines.append("")
+        lines.append(
+            f"{record.kind} check: p(yes)={record.confidence:.2f} "
+            f"(threshold {record.threshold:.2f}) -> {record.outcome}"
+        )
+        if record.target_message_id is not None:
+            details = []
+            if record.target_probability is not None:
+                details.append(f"p={record.target_probability:.2f}")
+            if (
+                record.target_message_id != message_id
+                and record.message_id == message_id
+                and record.message_target_probability is not None
+            ):
+                details.append(f"this msg p={record.message_target_probability:.2f}")
+            suffix = f" ({', '.join(details)})" if details else ""
+            lines.append(f"  Target: #{record.target_message_id}{suffix}")
+        elif record.message_target_probability is not None:
+            lines.append(f"  Target p: {record.message_target_probability:.2f}")
+        if record.message_id != message_id:
+            lines.append(f"  Triggered by: #{record.message_id}")
+
+    body = "\n".join(lines)
+    if len(body) > 1990:
+        body = body[:1987] + "..."
+    return f"```{body}\n```"
+
+
 async def _send_detail(channel, heading, details):
     prefix = f"{heading}\n"
     chunk_size = 2000 - len(prefix)
@@ -269,13 +324,33 @@ async def on_message(message):
 
     # -------- VERBAL COMMANDS --------
     info_command = " ".join(message.content.lower().split())
-    if message.reference and info_command in {"info", "info -thought", "info -tool"}:
+    if message.reference and info_command in {
+        "info",
+        "info -thought",
+        "info -tool",
+        "info -autonomy",
+    }:
         if message.reference.resolved:
             replied_message = message.reference.resolved
         else:
             replied_message = await message.channel.fetch_message(
                 message.reference.message_id
             )
+        if info_command == "info -autonomy":
+            if getattr(replied_message, "author", None) == client.user:
+                return
+            records = autonomy_analytics_store.find_by_message_id(
+                message.reference.message_id
+            )
+            if not records:
+                await message.channel.send("No records")
+                return
+            content = _format_autonomy_info_message(
+                message.reference.message_id, records
+            )
+            async with message.channel.typing():
+                await message.channel.send(content)
+            return
         if replied_message.author != client.user:
             return
 
@@ -303,19 +378,7 @@ async def on_message(message):
                 details if record.tool_results else "no tool calls recorded",
             )
             return
-        content = (
-            f"```Message #{record.message_id}\n"
-            f"{'Interim: yes\n' if record.is_interim else ''}"
-            f"Requested by #{record.request_message_id}\n"
-            f"Completed by {record.model}\n\n"
-            f"Input: {record.input_tokens}\n"
-            f"Output: {record.output_tokens}\n"
-            f"Thought: {record.thought_tokens}\n"
-            f"Tool: {record.tool_tokens}\n"
-            f"Total: {record.total_tokens}\n\n"
-            f"{record.tool_steps} function calls\n"
-            f"Latency: {record.latency_ms}ms\n```"
-        )
+        content = _format_info_message(record)
         async with message.channel.typing():
             await message.channel.send(content)
         return

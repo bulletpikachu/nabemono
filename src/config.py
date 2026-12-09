@@ -6,8 +6,8 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 
 # Google AI Studio Gemini API keys:
-# - GOOGLE_API_KEY powers decisions, affection, vision, and acts as fallback for responses.
-# - GEMINI_RESPONSE_API_KEY (optional) gives responses a dedicated key.
+# - GOOGLE_API_KEY powers decisions, affection, vision, and primary response requests.
+# - GEMINI_RESPONSE_API_KEY (optional) is used as a fallback for responses when GOOGLE_API_KEY errors.
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 GEMINI_RESPONSE_API_KEY = (os.getenv("GEMINI_RESPONSE_API_KEY") or "").strip() or None
 GEMINI_RESPONSE_MODEL = (
@@ -121,6 +121,7 @@ def parse_channel_ids(value):
 CHANNEL_IDS = parse_channel_ids(os.getenv("CHANNEL_ID"))
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 RESPONSE_ANALYTICS_PATH = os.getenv("RESPONSE_ANALYTICS_PATH", "response_analytics.jsonl")
+AUTONOMY_ANALYTICS_PATH = os.getenv("AUTONOMY_ANALYTICS_PATH", "autonomy_analytics.jsonl")
 REMINDERS_DB_PATH = os.getenv("REMINDERS_DB_PATH", "reminders.sqlite3")
 REMINDERS_MAX_PER_USER = int(os.getenv("REMINDERS_MAX_PER_USER", "25"))
 CANVAS_DB_PATH = os.getenv("CANVAS_DB_PATH", "canvas.sqlite3")

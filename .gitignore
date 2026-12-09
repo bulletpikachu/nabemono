@@ -11,4 +11,5 @@ memory.sqlite3
 music_telemetry.sqlite3
 reminders.sqlite3
 response_analytics.jsonl
+autonomy_analytics.jsonl
 data/

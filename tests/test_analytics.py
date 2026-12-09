@@ -3,7 +3,12 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from src.analytics import ResponseAnalytics, ResponseAnalyticsStore
+from src.analytics import (
+    AutonomyAnalyticsStore,
+    AutonomyDecisionRecord,
+    ResponseAnalytics,
+    ResponseAnalyticsStore,
+)
 
 
 class ResponseAnalyticsTests(unittest.TestCase):
@@ -176,6 +181,150 @@ class ResponseAnalyticsTests(unittest.TestCase):
             legacy = store.find_by_message_id(31)
             self.assertIsNotNone(legacy)
             self.assertFalse(legacy.is_interim)
+            self.assertEqual("", legacy.api_key)
+
+    def test_api_key_round_trips_and_defaults_empty(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "response-analytics.jsonl"
+            store = ResponseAnalyticsStore(path)
+            record = ResponseAnalytics(
+                message_id=40,
+                request_message_id=200,
+                channel_id=1,
+                model="gemini",
+                timestamp=datetime(2026, 7, 21, 12, 4, 0, tzinfo=timezone.utc),
+                latency_ms=50,
+                input_tokens=20,
+                output_tokens=5,
+                thought_tokens=2,
+                tool_tokens=0,
+                total_tokens=27,
+                tool_steps=1,
+                api_key="GEMINI_RESPONSE_API_KEY",
+            )
+
+            store.append(record)
+            loaded = store.find_by_message_id(40)
+
+            self.assertIsNotNone(loaded)
+            self.assertEqual("GEMINI_RESPONSE_API_KEY", loaded.api_key)
+            self.assertIn('"api_key": "GEMINI_RESPONSE_API_KEY"', path.read_text(encoding="utf-8"))
+
+
+class AutonomyAnalyticsTests(unittest.TestCase):
+    def _record(
+        self,
+        *,
+        message_id=100,
+        kind="join",
+        respond=False,
+        confidence=0.35,
+        threshold=0.5,
+        acted=False,
+        outcome="stay quiet",
+        target_message_id=None,
+        target_probability=None,
+        message_target_probability=None,
+        reason="p(yes)=0.35",
+    ):
+        return AutonomyDecisionRecord(
+            message_id=message_id,
+            channel_id=10,
+            kind=kind,
+            model="gemini-decision-1",
+            timestamp=datetime(2026, 7, 21, 12, 0, 0, tzinfo=timezone.utc),
+            respond=respond,
+            confidence=confidence,
+            threshold=threshold,
+            acted=acted,
+            outcome=outcome,
+            target_message_id=target_message_id,
+            target_probability=target_probability,
+            message_target_probability=message_target_probability,
+            reason=reason,
+        )
+
+    def test_missing_file_returns_empty_list(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = AutonomyAnalyticsStore(Path(tmpdir) / "missing.jsonl")
+            self.assertEqual([], store.load())
+            self.assertEqual([], store.find_by_message_id(100))
+
+    def test_store_append_and_find_by_message_id_in_chronological_order(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "autonomy-analytics.jsonl"
+            store = AutonomyAnalyticsStore(path)
+            first = self._record(
+                message_id=100,
+                kind="reply",
+                respond=False,
+                confidence=0.25,
+                threshold=0.7,
+                acted=False,
+                outcome="stay quiet",
+                target_message_id=99,
+                target_probability=0.8,
+                message_target_probability=0.2,
+                reason="p(yes)=0.25, target p=0.80",
+            )
+            second = self._record(
+                message_id=100,
+                kind="join",
+                respond=True,
+                confidence=0.65,
+                threshold=0.5,
+                acted=True,
+                outcome="reply",
+                target_message_id=100,
+                target_probability=0.9,
+                message_target_probability=0.9,
+                reason="p(yes)=0.65, target p=0.90",
+            )
+            other = self._record(message_id=101, kind="join", confidence=0.1)
+
+            store.append(first)
+            store.append(second)
+            store.append(other)
+
+            found = store.find_by_message_id(100)
+            self.assertEqual(2, len(found))
+            self.assertEqual(["reply", "join"], [r.kind for r in found])
+            self.assertEqual(0.25, found[0].confidence)
+            self.assertEqual(0.2, found[0].message_target_probability)
+            self.assertEqual("p(yes)=0.65, target p=0.90", found[1].reason)
+            self.assertEqual(99, found[0].target_message_id)
+            self.assertEqual(0.9, found[1].target_probability)
+
+    def test_find_by_message_id_matches_acted_target_only(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = AutonomyAnalyticsStore(Path(tmpdir) / "autonomy-analytics.jsonl")
+            unacted_targeting_100 = self._record(
+                message_id=101,
+                kind="join",
+                respond=False,
+                confidence=0.3,
+                acted=False,
+                outcome="stay quiet",
+                target_message_id=100,
+                target_probability=0.7,
+            )
+            acted_targeting_100 = self._record(
+                message_id=102,
+                kind="join",
+                respond=True,
+                confidence=0.85,
+                acted=True,
+                outcome="reply",
+                target_message_id=100,
+                target_probability=0.75,
+            )
+            store.append(unacted_targeting_100)
+            store.append(acted_targeting_100)
+
+            found = store.find_by_message_id(100)
+            self.assertEqual(1, len(found))
+            self.assertEqual(102, found[0].message_id)
+            self.assertTrue(found[0].acted)
 
 
 if __name__ == "__main__":

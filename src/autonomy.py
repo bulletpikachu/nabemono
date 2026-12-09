@@ -22,9 +22,12 @@ during which it answered an @-mention.
 """
 
 import asyncio
+from datetime import datetime, timezone
+import math
 import time
 
 from src import gemini, vision
+from src.analytics import AutonomyDecisionRecord
 from src.prompts import load_autonomy_decision, load_autonomy_reply_check
 from src.config import (
     AUTONOMY_LOG,
@@ -158,6 +161,26 @@ def build_questions(messages, kind=JOIN):
     return questions
 
 
+def _parse_target_probabilities(result) -> dict[str, float]:
+    answers = _field(result, "answers") or {}
+    target = _field(answers, "target")
+    raw_probs = _field(target, "probabilities")
+    if not isinstance(raw_probs, dict):
+        return {}
+    parsed = {}
+    for key, raw_prob in raw_probs.items():
+        if isinstance(raw_prob, bool):
+            continue
+        try:
+            prob = float(raw_prob)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(prob):
+            continue
+        parsed[str(key)] = max(0.0, min(1.0, prob))
+    return parsed
+
+
 async def decide(messages, kind=JOIN, replying_to_bot=frozenset()):
     transcript = build_transcript(messages, replying_to_bot=replying_to_bot)
     result = await gemini.decide(
@@ -165,11 +188,25 @@ async def decide(messages, kind=JOIN, replying_to_bot=frozenset()):
         f"Discord conversation, oldest first:\n{transcript}\n",
         build_questions(messages, kind),
     )
-    return parse_decision(result)
+    decision = parse_decision(result)
+    if decision is not None:
+        target_probs = _parse_target_probabilities(result)
+        if target_probs:
+            decision["target_probabilities"] = target_probs
+    return decision
 
 
 class AutonomyManager:
-    def __init__(self, memory, respond, *, channel_ids=None, decide_fn=None, clock=time.monotonic):
+    def __init__(
+        self,
+        memory,
+        respond,
+        *,
+        channel_ids=None,
+        decide_fn=None,
+        clock=time.monotonic,
+        on_decision=None,
+    ):
         """respond(target, kind) sends the reply; kind is "reply" or "join"."""
         self.memory = memory
         self.respond = respond
@@ -178,6 +215,7 @@ class AutonomyManager:
         self.channel_ids = set(default if channel_ids is None else channel_ids)
         self.decide = decide_fn or decide
         self.clock = clock
+        self._on_decision = on_decision
         self.paused = False
         self._timers = {}          # channel -> {kind: task}
         self._first_pending = {}   # channel -> when the current window started
@@ -305,6 +343,58 @@ class AutonomyManager:
             self._first_pending.pop(channel_id, None)
         await self.check(channel_id, window_start, kind=kind)
 
+    def _record_decision(
+        self,
+        *,
+        message_id,
+        channel_id,
+        kind,
+        decision,
+        threshold,
+        acted,
+        outcome,
+        resolved_target_id=None,
+    ):
+        if self._on_decision is None:
+            return
+        target_message_id = None
+        if resolved_target_id is not None:
+            target_message_id = int(resolved_target_id)
+        else:
+            raw_target = str(decision.get("target_message_id") or "").strip()
+            if raw_target:
+                try:
+                    target_message_id = int(raw_target)
+                except ValueError:
+                    target_message_id = None
+        target_probs = decision.get("target_probabilities") or {}
+        target_probability = (
+            target_probs.get(str(target_message_id))
+            if target_message_id is not None
+            else None
+        )
+        message_target_probability = target_probs.get(str(message_id))
+        record = AutonomyDecisionRecord(
+            message_id=int(message_id),
+            channel_id=int(channel_id),
+            kind=kind,
+            model=GEMINI_DECISION_MODEL,
+            timestamp=datetime.now(timezone.utc),
+            respond=bool(decision["respond"]),
+            confidence=float(decision["confidence"]),
+            threshold=float(threshold),
+            acted=bool(acted),
+            outcome=outcome,
+            target_message_id=target_message_id,
+            target_probability=target_probability,
+            message_target_probability=message_target_probability,
+            reason=str(decision.get("reason") or ""),
+        )
+        try:
+            self._on_decision(record)
+        except Exception as error:
+            print(f"[AUTONOMY ERROR]: failed to record decision: {type(error).__name__}: {error}")
+
     async def check(self, channel_id, window_start=None, kind=JOIN):
         name = CHECK_NAMES[kind]
         if self.paused or channel_id in self._busy:
@@ -341,17 +431,54 @@ class AutonomyManager:
                 f"reason={decision['reason']!r}"
             )
             if not act:
+                self._record_decision(
+                    message_id=latest_id,
+                    channel_id=channel_id,
+                    kind=kind,
+                    decision=decision,
+                    threshold=threshold,
+                    acted=False,
+                    outcome="stay quiet",
+                )
                 return
             if self._mention_since(channel_id, started):
                 _debug(f"channel {channel_id}: {name}: nabemono answered a mention while deciding, skipping")
+                self._record_decision(
+                    message_id=latest_id,
+                    channel_id=channel_id,
+                    kind=kind,
+                    decision=decision,
+                    threshold=threshold,
+                    acted=False,
+                    outcome="skipped (mention)",
+                )
                 return
             current = self.memory.get_messages(channel_id)
             if not current or current[-1].id != latest_id:
                 # Someone posted while deciding; their message restarts the timers.
                 _debug(f"channel {channel_id}: {name}: moved on while deciding, skipping")
+                self._record_decision(
+                    message_id=latest_id,
+                    channel_id=channel_id,
+                    kind=kind,
+                    decision=decision,
+                    threshold=threshold,
+                    acted=False,
+                    outcome="skipped (moved on)",
+                )
                 return
             target = next(
                 (m for m in current if str(m.id) == decision["target_message_id"]), current[-1]
+            )
+            self._record_decision(
+                message_id=latest_id,
+                channel_id=channel_id,
+                kind=kind,
+                decision=decision,
+                threshold=threshold,
+                acted=True,
+                outcome="reply",
+                resolved_target_id=target.id,
             )
             if kind == REPLY:
                 # Answered as a direct reply: this window's join check has nothing left to do.

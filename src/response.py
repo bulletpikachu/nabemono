@@ -70,6 +70,7 @@ class ModelTurn:
     thoughts: list[ThoughtPart] = field(default_factory=list)
     tool_calls: list[ToolCall] = field(default_factory=list)
     model: str = ""
+    api_key: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
     thought_tokens: int = 0
@@ -451,18 +452,12 @@ def _retry_delay(error, attempt):
     return max(0.0, min(float(RETRY_DEFAULT_SECONDS * attempt), RETRY_MAX_SECONDS))
 
 
-async def _request_completion(system_instruction, history, allowed_tools=None) -> ModelTurn:
-    """Send one generate_content request to Google AI Studio Gemini, retrying transient errors."""
-    contents = _history_to_contents(history)
-    try:
-        config = _generate_config(system_instruction, allowed_tools=allowed_tools)
-    except ValueError as error:
-        raise ResponseError(str(error)) from error
-
-    for attempt in range(1, MAX_RETRIES + 2):
+async def _request_with_client(client, contents, config, *, max_retries) -> ModelTurn:
+    """Send one generate_content request with a single client, retrying transient errors."""
+    for attempt in range(1, max_retries + 2):
         try:
             response = await asyncio.wait_for(
-                gemini.response_client().aio.models.generate_content(
+                client.aio.models.generate_content(
                     model=GEMINI_RESPONSE_MODEL,
                     contents=contents,
                     config=config,
@@ -474,20 +469,54 @@ async def _request_completion(system_instruction, history, allowed_tools=None) -
             raise ResponseError("TimeoutError: Gemini request timed out") from error
         except genai_errors.APIError as error:
             code = int(getattr(error, "code", 0) or 0)
-            if code in RETRY_STATUSES and attempt <= MAX_RETRIES:
+            if code in RETRY_STATUSES and attempt <= max_retries:
                 delay = _retry_delay(error, attempt)
                 print(f"[RESPONSE RETRY]: Gemini API {code}, retrying in {delay:.0f}s")
                 await asyncio.sleep(delay)
                 continue
             raise ResponseError(f"Gemini API {code}: {error}") from error
         except (aiohttp.ClientConnectionError, ConnectionError, OSError) as error:
-            if attempt <= MAX_RETRIES:
+            if attempt <= max_retries:
                 delay = _retry_delay(error, attempt)
                 print(f"[RESPONSE RETRY]: {type(error).__name__}, retrying in {delay:.0f}s")
                 await asyncio.sleep(delay)
                 continue
             raise ResponseError(f"{type(error).__name__}: {error}") from error
+        except ResponseError:
+            raise
+        except Exception as error:
+            raise ResponseError(f"{type(error).__name__}: {error}") from error
     raise ResponseError("Gemini upstream still unavailable after retries")
+
+
+async def _request_completion(system_instruction, history, allowed_tools=None) -> ModelTurn:
+    """Send one generate_content request to Google AI Studio Gemini, falling back across keys."""
+    contents = _history_to_contents(history)
+    try:
+        config = _generate_config(system_instruction, allowed_tools=allowed_tools)
+    except ValueError as error:
+        raise ResponseError(str(error)) from error
+
+    clients = gemini.response_clients()
+    for index, (key_name, client) in enumerate(clients):
+        has_fallback = index + 1 < len(clients)
+        try:
+            turn = await _request_with_client(
+                client,
+                contents,
+                config,
+                max_retries=0 if has_fallback else MAX_RETRIES,
+            )
+            turn.api_key = key_name
+            return turn
+        except ResponseError as error:
+            if not has_fallback:
+                raise
+            next_key_name = clients[index + 1][0]
+            print(
+                f"[RESPONSE FALLBACK]: {key_name} failed ({error}), retrying with {next_key_name}"
+            )
+    raise ResponseError("No Gemini response client configured")
 
 
 def _autonomy_kind(autonomous):
@@ -525,6 +554,7 @@ async def get_response(
     are offered or allowed to run)."""
     analytics = {
         "model": GEMINI_RESPONSE_MODEL,
+        "api_key": "",
         "input_tokens": 0,
         "output_tokens": 0,
         "thought_tokens": 0,
@@ -618,6 +648,7 @@ async def _run_turn(
 
     # ------- CALL LLM -------
     all_new_steps = []
+    used_keys = []
     tool_results = analytics["tool_results"]
     interim_messages = analytics["interim_messages"]
     output_text = None
@@ -656,6 +687,9 @@ async def _run_turn(
             analytics["tool_tokens"] += turn.tool_tokens
             analytics["total_tokens"] += turn.total_tokens
             analytics["model"] = turn.model or analytics["model"]
+            if turn.api_key and turn.api_key not in used_keys:
+                used_keys.append(turn.api_key)
+                analytics["api_key"] = ", ".join(used_keys)
             last_finish_reason = turn.finish_reason
             print(f"[TOKENS]: INPUT: {turn.input_tokens} OUTPUT: {turn.output_tokens}")
 
