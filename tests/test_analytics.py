@@ -181,34 +181,6 @@ class ResponseAnalyticsTests(unittest.TestCase):
             legacy = store.find_by_message_id(31)
             self.assertIsNotNone(legacy)
             self.assertFalse(legacy.is_interim)
-            self.assertEqual("", legacy.api_key)
-
-    def test_api_key_round_trips_and_defaults_empty(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "response-analytics.jsonl"
-            store = ResponseAnalyticsStore(path)
-            record = ResponseAnalytics(
-                message_id=40,
-                request_message_id=200,
-                channel_id=1,
-                model="gemini",
-                timestamp=datetime(2026, 7, 21, 12, 4, 0, tzinfo=timezone.utc),
-                latency_ms=50,
-                input_tokens=20,
-                output_tokens=5,
-                thought_tokens=2,
-                tool_tokens=0,
-                total_tokens=27,
-                tool_steps=1,
-                api_key="GEMINI_RESPONSE_API_KEY",
-            )
-
-            store.append(record)
-            loaded = store.find_by_message_id(40)
-
-            self.assertIsNotNone(loaded)
-            self.assertEqual("GEMINI_RESPONSE_API_KEY", loaded.api_key)
-            self.assertIn('"api_key": "GEMINI_RESPONSE_API_KEY"', path.read_text(encoding="utf-8"))
 
 
 class AutonomyAnalyticsTests(unittest.TestCase):

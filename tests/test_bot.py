@@ -9,8 +9,6 @@ from src import bot
 from src.analytics import (
     AutonomyAnalyticsStore,
     AutonomyDecisionRecord,
-    ResponseAnalytics,
-    ResponseAnalyticsStore,
 )
 
 
@@ -50,65 +48,6 @@ class HasNewerMessagesTests(unittest.TestCase):
         messages = [_msg(100), _msg(105), _msg(95)]
         with patch.object(bot, "response_memory", FakeMemory(messages)):
             self.assertTrue(bot._has_newer_messages(_msg(100)))
-
-
-class InfoFormattingAndAnalyticsTests(unittest.TestCase):
-    def _record(self, api_key=""):
-        return ResponseAnalytics(
-            message_id=200,
-            request_message_id=199,
-            channel_id=10,
-            model="gemini-3.5-flash-lite",
-            timestamp=datetime(2026, 7, 21, 12, 0, 0, tzinfo=timezone.utc),
-            latency_ms=123,
-            input_tokens=10,
-            output_tokens=20,
-            thought_tokens=5,
-            tool_tokens=2,
-            total_tokens=37,
-            tool_steps=1,
-            api_key=api_key,
-        )
-
-    def test_format_info_message_includes_api_key_or_unknown(self):
-        self.assertIn("Key: GOOGLE_API_KEY\n", bot._format_info_message(self._record("GOOGLE_API_KEY")))
-        self.assertIn(
-            "Key: GEMINI_RESPONSE_API_KEY\n",
-            bot._format_info_message(self._record("GEMINI_RESPONSE_API_KEY")),
-        )
-        self.assertIn("Key: unknown\n", bot._format_info_message(self._record("")))
-
-    def test_store_response_analytics_persists_api_key(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            store = ResponseAnalyticsStore(Path(tmpdir) / "analytics.jsonl")
-            request_msg = SimpleNamespace(
-                id=199,
-                channel=SimpleNamespace(id=10),
-                created_at=datetime(2026, 7, 21, 12, 0, 0, tzinfo=timezone.utc),
-            )
-            analytics_info = {
-                "model": "gemini-3.5-flash-lite",
-                "api_key": "GEMINI_RESPONSE_API_KEY",
-                "input_tokens": 10,
-                "output_tokens": 20,
-                "thought_tokens": 5,
-                "tool_tokens": 2,
-                "total_tokens": 37,
-                "tool_steps": 1,
-                "thought_signatures": [],
-                "tool_results": [],
-            }
-            with patch.object(bot, "analytics_store", store):
-                bot._store_response_analytics(
-                    200,
-                    datetime(2026, 7, 21, 12, 0, 1, tzinfo=timezone.utc),
-                    request_msg,
-                    analytics_info,
-                )
-
-            loaded = store.find_by_message_id(200)
-            self.assertIsNotNone(loaded)
-            self.assertEqual("GEMINI_RESPONSE_API_KEY", loaded.api_key)
 
 
 class _FakeTyping:

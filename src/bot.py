@@ -131,7 +131,6 @@ def _store_response_analytics(
         thought_signatures=analytics_info["thought_signatures"],
         tool_results=analytics_info["tool_results"],
         is_interim=is_interim,
-        api_key=analytics_info.get("api_key", ""),
     )
     analytics_store.append(record)
 
@@ -255,8 +254,7 @@ def _format_info_message(record):
         f"```Message #{record.message_id}\n"
         f"{'Interim: yes\n' if record.is_interim else ''}"
         f"Requested by #{record.request_message_id}\n"
-        f"Completed by {record.model}\n"
-        f"Key: {record.api_key or 'unknown'}\n\n"
+        f"Completed by {record.model}\n\n"
         f"Input: {record.input_tokens}\n"
         f"Output: {record.output_tokens}\n"
         f"Thought: {record.thought_tokens}\n"

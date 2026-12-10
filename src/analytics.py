@@ -29,7 +29,6 @@ class ResponseAnalytics:
     thought_signatures: list[str] = field(default_factory=list)
     tool_results: list[dict] = field(default_factory=list)
     is_interim: bool = False     # True when this Discord message was sent mid-turn via interim_message
-    api_key: str = ""            # Env var name of the Gemini API key used (never the secret value)
 
 
 class ResponseAnalyticsStore:
@@ -104,7 +103,6 @@ class ResponseAnalyticsStore:
             "thought_signatures": analytics.thought_signatures,
             "tool_results": analytics.tool_results,
             "is_interim": analytics.is_interim,
-            "api_key": analytics.api_key,
         }
 
     @staticmethod
@@ -132,7 +130,6 @@ class ResponseAnalyticsStore:
             thought_signatures=list(data.get("thought_signatures") or []),
             tool_results=list(data.get("tool_results") or []),
             is_interim=bool(data.get("is_interim", False)),
-            api_key=str(data.get("api_key") or ""),
         )
 
     @staticmethod

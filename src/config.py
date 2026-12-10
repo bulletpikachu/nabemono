@@ -6,8 +6,8 @@ load_dotenv()
 TOKEN = os.getenv("BOT_TOKEN")
 
 # Google AI Studio Gemini API keys:
-# - GOOGLE_API_KEY powers decisions, affection, vision, and primary response requests.
-# - GEMINI_RESPONSE_API_KEY (optional) is used as a fallback for responses when GOOGLE_API_KEY errors.
+# - GOOGLE_API_KEY powers decisions, affection, vision, and acts as fallback for responses.
+# - GEMINI_RESPONSE_API_KEY (optional) gives responses a dedicated key.
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 GEMINI_RESPONSE_API_KEY = (os.getenv("GEMINI_RESPONSE_API_KEY") or "").strip() or None
 GEMINI_RESPONSE_MODEL = (
@@ -18,10 +18,6 @@ GEMINI_RESPONSE_MODEL = (
 # Optional ThinkingLevel (e.g. minimal, low, medium, high, xhigh). Empty uses the model's default.
 GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "").strip().upper()
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "120"))
-# Seconds to skip a failed primary response API key when a fallback key is configured (0 = disabled).
-RESPONSE_PRIMARY_COOLDOWN_SECONDS = float(
-    os.getenv("RESPONSE_PRIMARY_COOLDOWN_SECONDS", "300")
-)
 # Gemini decision model: powers autonomy (join/reply checks), turn interruption,
 # and affection scoring via the Decisions API.
 GEMINI_DECISION_MODEL = (os.getenv("GEMINI_DECISION_MODEL") or "gemini-decision-1").strip()
