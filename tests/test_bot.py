@@ -261,5 +261,65 @@ class AutonomyInfoCommandTests(unittest.IsolatedAsyncioTestCase):
         channel.send.assert_not_awaited()
 
 
+class SyncCommandsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_commands_uses_normal_tree_sync_when_no_error(self):
+        fake_synced = [SimpleNamespace(name="iou")]
+        fake_client = SimpleNamespace(
+            tree=SimpleNamespace(sync=AsyncMock(return_value=fake_synced)),
+        )
+        result = await bot._sync_commands(fake_client)
+        self.assertEqual(fake_synced, result)
+        fake_client.tree.sync.assert_awaited_once()
+
+    async def test_sync_commands_preserves_entry_point_command_on_50240(self):
+        response = SimpleNamespace(status=400, reason="Bad Request")
+        err_50240 = bot.discord.HTTPException(
+            response,
+            {"code": 50240, "message": "You cannot remove this app's Entry Point command"},
+        )
+        entry_point = {"id": "999", "application_id": "123", "name": "launch", "type": 4}
+        old_slash = {"id": "888", "application_id": "123", "name": "old", "type": 1}
+        local_cmd = SimpleNamespace(to_dict=MagicMock(return_value={"name": "iou", "type": 1}))
+        bulk_upsert_result = [
+            {"id": "1", "application_id": "123", "name": "iou", "description": "iou", "type": 1},
+            {"id": "999", "application_id": "123", "name": "launch", "description": "", "type": 4},
+        ]
+        fake_client = SimpleNamespace(
+            application_id=123,
+            tree=SimpleNamespace(
+                sync=AsyncMock(side_effect=err_50240),
+                _get_all_commands=MagicMock(return_value=[local_cmd]),
+                translator=None,
+                _state=SimpleNamespace(),
+            ),
+            http=SimpleNamespace(
+                get_global_commands=AsyncMock(return_value=[old_slash, entry_point]),
+                bulk_upsert_global_commands=AsyncMock(return_value=bulk_upsert_result),
+            ),
+        )
+
+        synced = await bot._sync_commands(fake_client)
+
+        self.assertEqual(2, len(synced))
+        fake_client.http.get_global_commands.assert_awaited_once_with(123)
+        fake_client.http.bulk_upsert_global_commands.assert_awaited_once_with(
+            123,
+            payload=[{"name": "iou", "type": 1}, entry_point],
+        )
+
+    async def test_sync_commands_reraises_other_http_errors(self):
+        response = SimpleNamespace(status=500, reason="Internal Server Error")
+        err_500 = bot.discord.HTTPException(response, {"code": 0, "message": "boom"})
+        fake_client = SimpleNamespace(
+            application_id=123,
+            tree=SimpleNamespace(sync=AsyncMock(side_effect=err_500)),
+            http=SimpleNamespace(get_global_commands=AsyncMock()),
+        )
+
+        with self.assertRaises(bot.discord.HTTPException):
+            await bot._sync_commands(fake_client)
+        fake_client.http.get_global_commands.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

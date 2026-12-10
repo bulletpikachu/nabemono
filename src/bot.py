@@ -137,10 +137,44 @@ def _store_response_analytics(
     analytics_store.append(record)
 
 
+_ENTRY_POINT_COMMAND_TYPE = 4
+_ENTRY_POINT_BULK_UPDATE_ERROR_CODE = 50240
+
+
+async def _sync_commands(bot_client=None):
+    """Sync global slash commands, preserving any Discord Activity Entry Point command."""
+    target = bot_client or client
+    try:
+        return await target.tree.sync()
+    except discord.HTTPException as error:
+        if error.code != _ENTRY_POINT_BULK_UPDATE_ERROR_CODE or target.application_id is None:
+            raise
+        existing = await target.http.get_global_commands(target.application_id)
+        entry_points = [
+            command for command in existing if command.get("type") == _ENTRY_POINT_COMMAND_TYPE
+        ]
+        if not entry_points:
+            raise
+        local_commands = target.tree._get_all_commands(guild=None)
+        translator = target.tree.translator
+        if translator:
+            payload = [
+                await command.get_translated_payload(target.tree, translator)
+                for command in local_commands
+            ]
+        else:
+            payload = [command.to_dict(target.tree) for command in local_commands]
+        payload.extend(entry_points)
+        data = await target.http.bulk_upsert_global_commands(
+            target.application_id, payload=payload
+        )
+        return [app_commands.AppCommand(data=item, state=target.tree._state) for item in data]
+
+
 @client.event
 async def on_ready():
     try:
-        synced = await client.tree.sync()
+        synced = await _sync_commands(client)
         print(f"Synced {len(synced)} commands")
     except Exception as e:
         print(e)
