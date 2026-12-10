@@ -45,7 +45,7 @@ class AmountAndFormattingTests(unittest.TestCase):
             format_balance_summary(-500, other_label="alice"),
         )
         self.assertEqual(
-            "settled up with alice",
+            "$0.00 with alice",
             format_balance_summary(0, other_label="alice"),
         )
 

@@ -133,7 +133,7 @@ def format_balance_summary(
         return f"{other_label} owes you {format_cents(net_cents, currency)}"
     if net_cents < 0:
         return f"you owe {other_label} {format_cents(-net_cents, currency)}"
-    return f"settled up with {other_label}"
+    return f"{format_cents(0, currency)} with {other_label}"
 
 
 def iso_to_unix(iso_str: str) -> int:

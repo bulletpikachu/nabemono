@@ -168,9 +168,6 @@ def build_proposal_embed(
         value=f"<t:{expires_unix}:R>",
         inline=True,
     )
-    embed.set_footer(
-        text=f"Only {proposal.requester_label} can confirm • Trust-based logging"
-    )
     return embed
 
 

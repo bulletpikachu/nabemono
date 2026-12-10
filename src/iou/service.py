@@ -68,7 +68,7 @@ class IouService:
 
         if amount_cents is None:
             if net_cents == 0:
-                raise IouError(f"you are already settled up in {currency}")
+                raise IouError(f"balance is already {format_cents(0, currency)}")
             if net_cents > 0:
                 if who_paid == "me":
                     raise IouError(f"you don't owe them anything in {currency}")

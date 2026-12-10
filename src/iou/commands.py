@@ -233,12 +233,15 @@ def register_iou_commands(
                 currency=currency,
             )
             if not balances:
-                target_text = (
-                    f"with {display_label(user)}" if user is not None else "with anyone"
+                zero_text = format_cents(0, currency or service.default_currency)
+                description = (
+                    f"Your balance with {display_label(user)} is **{zero_text}**."
+                    if user is not None
+                    else f"All balances are **{zero_text}**."
                 )
                 embed = discord.Embed(
                     title="IOU Balances",
-                    description=f"You're all settled up {target_text}.",
+                    description=description,
                     color=discord.Color.blurple(),
                 )
                 await interaction.response.send_message(embed=embed, ephemeral=private)
