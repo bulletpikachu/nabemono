@@ -1115,6 +1115,85 @@ class MessageIndexStore:
             ).fetchone()
         return int(row["author_id"]) if row is not None else None
 
+    def find_author_ids_by_name(
+        self,
+        name: str,
+        *,
+        guild_id: int | None = None,
+        limit: int = 5,
+    ) -> list[tuple[int, str]]:
+        """Resolve a username/display name to distinct (author_id, label) matches."""
+        needle = (name or "").strip()
+        if not needle:
+            return []
+        self._ensure_db()
+        params: list[Any] = [needle, needle, needle]
+        guild_clause = ""
+        if guild_id is not None:
+            guild_clause = "AND guild_id = ?"
+            params.append(int(guild_id))
+        params.append(max(1, int(limit)))
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT
+                    author_id,
+                    COALESCE(
+                        NULLIF(author_display_name, ''),
+                        NULLIF(author_global_name, ''),
+                        author_name
+                    ) AS label
+                FROM messages
+                WHERE (
+                    lower(author_name) = lower(?)
+                    OR lower(author_display_name) = lower(?)
+                    OR lower(author_global_name) = lower(?)
+                )
+                {guild_clause}
+                GROUP BY author_id
+                ORDER BY MAX(created_at) DESC, MAX(message_id) DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [
+            (int(row["author_id"]), str(row["label"] or f"user {row['author_id']}"))
+            for row in rows
+        ]
+
+    def find_author_name_by_id(
+        self,
+        author_id: int,
+        *,
+        guild_id: int | None = None,
+    ) -> str | None:
+        """Return the most recently indexed display/global/username for author_id."""
+        self._ensure_db()
+        params: list[Any] = [int(author_id)]
+        guild_clause = ""
+        if guild_id is not None:
+            guild_clause = "AND guild_id = ?"
+            params.append(int(guild_id))
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                f"""
+                SELECT COALESCE(
+                    NULLIF(author_display_name, ''),
+                    NULLIF(author_global_name, ''),
+                    NULLIF(author_name, '')
+                ) AS label
+                FROM messages
+                WHERE author_id = ?
+                {guild_clause}
+                ORDER BY created_at DESC, message_id DESC
+                LIMIT 1
+                """,
+                params,
+            ).fetchone()
+        if row is None or not row["label"]:
+            return None
+        return str(row["label"])
+
     def search(
         self,
         *,

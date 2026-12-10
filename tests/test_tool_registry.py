@@ -168,6 +168,9 @@ class BuiltinToolRegistrationTests(unittest.TestCase):
             "persona_search",
             "inspect_image",
             "calculate",
+            "iou_balance",
+            "iou_history",
+            "iou_propose",
         }
         self.assertEqual(expected_all, set(registry.names()))
         self.assertEqual(expected_all, set(available_functions.keys()))

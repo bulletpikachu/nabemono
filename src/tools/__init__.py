@@ -38,6 +38,7 @@ from src.tools.web import (  # noqa: F401
 from src.tools.vision import inspect_image  # noqa: F401
 from src.tools.persona import persona_search  # noqa: F401
 from src.tools.calc import calculate, convert_units, evaluate_expression  # noqa: F401
+from src.tools.iou import iou_balance, iou_history, iou_propose  # noqa: F401
 
 # Backwards-compatible alias to the registry's mutable handler map.
 available_functions = registry.handlers

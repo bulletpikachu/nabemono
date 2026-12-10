@@ -139,6 +139,9 @@ CANVAS_FETCH_TIMEOUT = float(os.getenv("CANVAS_FETCH_TIMEOUT", "20"))
 CANVAS_FETCH_MAX_BYTES = int(os.getenv("CANVAS_FETCH_MAX_BYTES", "2000000"))
 PERSONA_DB_PATH = os.getenv("PERSONA_DB_PATH", "data/persona.sqlite3")
 MESSAGE_INDEX_DB_PATH = os.getenv("MESSAGE_INDEX_DB_PATH", "data/message_index.sqlite3")
+IOU_DB_PATH = os.getenv("IOU_DB_PATH", "data/iou.sqlite3")
+IOU_DEFAULT_CURRENCY = (os.getenv("IOU_DEFAULT_CURRENCY") or "USD").strip().upper() or "USD"
+IOU_PROPOSAL_TTL_SECONDS = int(os.getenv("IOU_PROPOSAL_TTL_SECONDS", "86400"))
 MESSAGE_INDEX_AUTO_BACKFILL = (
     os.getenv("MESSAGE_INDEX_AUTO_BACKFILL") or "true"
 ).strip().lower() in {"1", "true", "yes", "on"}

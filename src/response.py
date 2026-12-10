@@ -4,6 +4,7 @@ import contextvars
 import json
 from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
+from typing import Any
 
 import aiohttp
 from google.genai import errors as genai_errors
@@ -37,11 +38,41 @@ _active_interim_messages: contextvars.ContextVar[list | None] = contextvars.Cont
 )
 
 
+@dataclass
+class ReplyAttachment:
+    embed: Any = None
+    view: Any = None
+
+
+_active_reply_attachments: contextvars.ContextVar[
+    list[ReplyAttachment] | None
+] = contextvars.ContextVar("active_reply_attachments", default=None)
+
+
 def record_interim_message(sent_message) -> None:
     """Record a Discord message sent by interim_message for the active turn."""
     bucket = _active_interim_messages.get()
     if bucket is not None and sent_message is not None:
         bucket.append(sent_message)
+
+
+def record_reply_attachment(*, embed: Any = None, view: Any = None) -> bool:
+    """Queue an embed/view to attach to Nabemono's final reply for the active turn."""
+    bucket = _active_reply_attachments.get()
+    if bucket is None:
+        return False
+    bucket.append(ReplyAttachment(embed=embed, view=view))
+    return True
+
+
+def _stop_reply_attachment_views(attachments) -> None:
+    for attachment in attachments:
+        stop = getattr(getattr(attachment, "view", None), "stop", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception:
+                pass
 
 
 class ResponseError(Exception):
@@ -534,6 +565,7 @@ async def get_response(
         "thought_signatures": [],
         "tool_results": [],
         "interim_messages": [],
+        "reply_attachments": [],
     }
     try:
         output, new_steps = await _run_turn(
@@ -624,6 +656,8 @@ async def _run_turn(
     last_finish_reason = None
     sent_interim_objects = []
     interim_token = _active_interim_messages.set(sent_interim_objects)
+    pending_attachments: list[ReplyAttachment] = []
+    attachment_token = _active_reply_attachments.set(pending_attachments)
 
     async def run_one_tool(tool_call):
         try:
@@ -747,11 +781,18 @@ async def _run_turn(
                     if isinstance(payload, dict) and payload.get("message_id") is not None:
                         interim_messages.append(payload)
     except asyncio.CancelledError:
+        _stop_reply_attachment_views(pending_attachments)
         if sent_interim_objects:
             await asyncio.shield(_cleanup_interim_messages(list(sent_interim_objects)))
         raise
+    except Exception:
+        _stop_reply_attachment_views(pending_attachments)
+        raise
     finally:
         _active_interim_messages.reset(interim_token)
+        _active_reply_attachments.reset(attachment_token)
+
+    analytics["reply_attachments"] = pending_attachments
 
     if output_text is None:
         # Out of tool rounds. Every call so far has its result in all_new_steps;
@@ -768,7 +809,7 @@ async def _run_turn(
 
     # ------- PARSING -------
     output = split_reply(output_text)
-    if not output and not interim_messages:
+    if not output and not interim_messages and not pending_attachments:
         raise ResponseError(
             f"empty reply (finish_reason={last_finish_reason})"
             if last_finish_reason

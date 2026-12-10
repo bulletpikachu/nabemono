@@ -27,6 +27,7 @@ from src.persona.service import persona_store
 from src.reminders import reminder_scheduler
 from src.canvas.commands import register_canvas_commands
 from src.canvas.scheduler import canvas_scheduler
+from src.iou.commands import register_iou_commands
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -69,6 +70,7 @@ class NabemonoBot(commands.Bot):
 
 client = NabemonoBot()
 register_canvas_commands(client)
+register_iou_commands(client)
 
 response_memory = MemoryManager(max_messages=RESPONSE_HISTORY_MESSAGES, describe_images=True)
 autonomy_analytics_store = AutonomyAnalyticsStore()
@@ -465,15 +467,55 @@ async def _send_reply(turn):
         # Use a Discord reply on the first chunk when newer messages arrived
         # after this turn's anchor so it's clear which message is being answered.
         use_discord_reply = _has_newer_messages(anchor) and hasattr(message, "reply")
+        reply_attachments = list(analytics_info.get("reply_attachments") or [])
         response_messages = []
         for index, reply_message in enumerate(reply_messages):
+            attach = (
+                reply_attachments[0]
+                if reply_attachments and index == len(reply_messages) - 1
+                else None
+            )
+            send_kwargs = {}
+            if attach is not None:
+                if attach.embed is not None:
+                    send_kwargs["embed"] = attach.embed
+                if attach.view is not None:
+                    send_kwargs["view"] = attach.view
             if index == 0 and use_discord_reply:
                 try:
-                    sent_message = await message.reply(reply_message, mention_author=False)
+                    sent_message = await message.reply(
+                        reply_message, mention_author=False, **send_kwargs
+                    )
                 except discord.HTTPException:
-                    sent_message = await message.channel.send(reply_message)
+                    sent_message = await message.channel.send(
+                        reply_message, **send_kwargs
+                    )
             else:
-                sent_message = await message.channel.send(reply_message)
+                sent_message = await message.channel.send(reply_message, **send_kwargs)
+            if attach is not None and attach.view is not None and hasattr(attach.view, "message"):
+                attach.view.message = sent_message
+            response_messages.append(sent_message)
+
+        extra_attachments = reply_attachments[1:] if reply_messages else reply_attachments
+        for extra_index, attach in enumerate(extra_attachments):
+            send_kwargs = {}
+            if attach.embed is not None:
+                send_kwargs["embed"] = attach.embed
+            if attach.view is not None:
+                send_kwargs["view"] = attach.view
+            if not send_kwargs:
+                continue
+            if not reply_messages and extra_index == 0 and use_discord_reply:
+                try:
+                    sent_message = await message.reply(
+                        mention_author=False, **send_kwargs
+                    )
+                except discord.HTTPException:
+                    sent_message = await message.channel.send(**send_kwargs)
+            else:
+                sent_message = await message.channel.send(**send_kwargs)
+            if attach.view is not None and hasattr(attach.view, "message"):
+                attach.view.message = sent_message
             response_messages.append(sent_message)
 
         if response_messages:
