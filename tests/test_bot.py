@@ -9,6 +9,8 @@ from src import bot
 from src.analytics import (
     AutonomyAnalyticsStore,
     AutonomyDecisionRecord,
+    ResponseAnalytics,
+    ResponseAnalyticsStore,
 )
 
 
@@ -251,14 +253,78 @@ class AutonomyInfoCommandTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(bot.client._connection, "user", bot_user),
-            patch.object(bot.message_index, "upsert_message"),
-            patch.object(bot.response_memory, "add_message", new=AsyncMock()),
+            patch.object(bot.message_index, "upsert_message") as upsert_mock,
+            patch.object(bot.response_memory, "add_message", new=AsyncMock()) as add_mock,
             patch.object(bot.autonomy, "observe"),
         ):
             await bot.on_message(cmd_autonomy_on_bot)
             await bot.on_message(cmd_info_on_other)
 
         channel.send.assert_not_awaited()
+        add_mock.assert_not_awaited()
+        upsert_mock.assert_not_called()
+
+    async def test_info_requests_and_results_are_excluded_from_context(self):
+        bot_user = SimpleNamespace(id=999, name="nabemono")
+        other_user = SimpleNamespace(id=111, name="alice", bot=False)
+        bot_msg = SimpleNamespace(id=800, author=bot_user, content="hello")
+        sent_info_msg = SimpleNamespace(
+            id=802,
+            author=bot_user,
+            channel=None,
+            content="```Message #800...```",
+            mentions=[],
+            reference=None,
+        )
+        channel = SimpleNamespace(
+            id=10,
+            send=AsyncMock(return_value=sent_info_msg),
+            typing=MagicMock(return_value=_FakeTyping()),
+        )
+        sent_info_msg.channel = channel
+        cmd_msg = SimpleNamespace(
+            id=801,
+            author=other_user,
+            channel=channel,
+            guild=SimpleNamespace(),
+            content="info",
+            mentions=[],
+            reference=SimpleNamespace(message_id=800, resolved=bot_msg),
+        )
+        record = ResponseAnalytics(
+            message_id=800,
+            request_message_id=799,
+            channel_id=10,
+            model="gemini",
+            timestamp=datetime(2026, 7, 21, 12, 0, 0, tzinfo=timezone.utc),
+            latency_ms=100,
+            input_tokens=5000,
+            cached_tokens=4500,
+            output_tokens=20,
+            thought_tokens=5,
+            tool_tokens=0,
+            total_tokens=5025,
+            tool_steps=0,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = ResponseAnalyticsStore(Path(tmpdir) / "response.jsonl")
+            store.append(record)
+            bot._info_response_message_ids.clear()
+            with (
+                patch.object(bot.client._connection, "user", bot_user),
+                patch.object(bot, "analytics_store", store),
+                patch.object(bot.message_index, "upsert_message") as upsert_mock,
+                patch.object(bot.response_memory, "add_message", new=AsyncMock()) as add_mock,
+            ):
+                await bot.on_message(cmd_msg)
+                # Simulate Discord echoing the bot's own info reply back to on_message.
+                await bot.on_message(sent_info_msg)
+
+        channel.send.assert_awaited_once()
+        self.assertIn("4500 cached, 90%", channel.send.await_args.args[0])
+        add_mock.assert_not_awaited()
+        upsert_mock.assert_not_called()
 
 
 class SyncCommandsTests(unittest.IsolatedAsyncioTestCase):

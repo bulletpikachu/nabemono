@@ -349,34 +349,49 @@ def _format_autonomy_info_message(message_id, records):
     return f"```{body}\n```"
 
 
+_INFO_COMMANDS = frozenset({"info", "info -thought", "info -tool", "info -autonomy"})
+_info_response_message_ids: set[int] = set()
+
+
+def _record_info_response(sent):
+    sent_id = getattr(sent, "id", None)
+    if isinstance(sent_id, int):
+        _info_response_message_ids.add(sent_id)
+        # Keep the tracking set bounded if gateway events are missed.
+        if len(_info_response_message_ids) > 200:
+            _info_response_message_ids.clear()
+            _info_response_message_ids.add(sent_id)
+
+
+async def _send_info_message(channel, content):
+    sent = await channel.send(content)
+    _record_info_response(sent)
+    return sent
+
+
 async def _send_detail(channel, heading, details):
     prefix = f"{heading}\n"
     chunk_size = 2000 - len(prefix)
     for start in range(0, len(details), chunk_size):
-        await channel.send(prefix + details[start : start + chunk_size])
+        await _send_info_message(channel, prefix + details[start : start + chunk_size])
 
 
 @client.event
 async def on_message(message):
-    # -------- INDEX FOR FULL-TEXT SEARCH --------
-    try:
-        await asyncio.to_thread(message_index.upsert_message, message)
-    except Exception as error:
-        print(f"[MESSAGE INDEX ERROR]: upsert {getattr(message, 'id', '?')}: {error}")
+    # -------- SKIP INFO ANALYTICS RESPONSES --------
+    if message.author == client.user:
+        if getattr(message, "id", None) in _info_response_message_ids:
+            _info_response_message_ids.discard(message.id)
+            return
+        try:
+            await asyncio.to_thread(message_index.upsert_message, message)
+        except Exception as error:
+            print(f"[MESSAGE INDEX ERROR]: upsert {getattr(message, 'id', '?')}: {error}")
+        return  # nabemono's messages are stored in memory during response generation
 
-    # -------- ADD TO SHORT-TERM MEMORY --------
-    if message.author == client.user: # nabemono's messages are stored in memory during response generation
-        return
-    await response_memory.add_message(message)
-
-    # -------- VERBAL COMMANDS --------
+    # -------- VERBAL COMMANDS (EXCLUDED FROM CONTEXT) --------
     info_command = " ".join(message.content.lower().split())
-    if message.reference and info_command in {
-        "info",
-        "info -thought",
-        "info -tool",
-        "info -autonomy",
-    }:
+    if message.reference and info_command in _INFO_COMMANDS:
         if message.reference.resolved:
             replied_message = message.reference.resolved
         else:
@@ -390,20 +405,20 @@ async def on_message(message):
                 message.reference.message_id
             )
             if not records:
-                await message.channel.send("No records")
+                await _send_info_message(message.channel, "No records")
                 return
             content = _format_autonomy_info_message(
                 message.reference.message_id, records
             )
             async with message.channel.typing():
-                await message.channel.send(content)
+                await _send_info_message(message.channel, content)
             return
         if replied_message.author != client.user:
             return
 
         record = analytics_store.find_by_message_id(message.reference.message_id)
         if not record:
-            await message.channel.send("no metrics found for this message")
+            await _send_info_message(message.channel, "no metrics found for this message")
             return
         if info_command == "info -thought":
             details = "\n\n---\n\n".join(record.thought_signatures)
@@ -427,8 +442,17 @@ async def on_message(message):
             return
         content = _format_info_message(record)
         async with message.channel.typing():
-            await message.channel.send(content)
+            await _send_info_message(message.channel, content)
         return
+
+    # -------- INDEX FOR FULL-TEXT SEARCH --------
+    try:
+        await asyncio.to_thread(message_index.upsert_message, message)
+    except Exception as error:
+        print(f"[MESSAGE INDEX ERROR]: upsert {getattr(message, 'id', '?')}: {error}")
+
+    # -------- ADD TO SHORT-TERM MEMORY --------
+    await response_memory.add_message(message)
 
 
     # -------- MESSAGE CHECKS --------
