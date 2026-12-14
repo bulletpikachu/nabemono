@@ -102,6 +102,7 @@ class ModelTurn:
     tool_calls: list[ToolCall] = field(default_factory=list)
     model: str = ""
     input_tokens: int = 0
+    cached_tokens: int = 0
     output_tokens: int = 0
     thought_tokens: int = 0
     tool_tokens: int = 0
@@ -387,6 +388,7 @@ def _generate_config(system_instruction, allowed_tools=None):
 def _parse_response(response, model_name) -> ModelTurn:
     usage = getattr(response, "usage_metadata", None)
     input_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
+    cached_tokens = int(getattr(usage, "cached_content_token_count", 0) or 0)
     output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
     thought_tokens = int(getattr(usage, "thoughts_token_count", 0) or 0)
     tool_tokens = int(getattr(usage, "tool_use_prompt_token_count", 0) or 0)
@@ -460,6 +462,7 @@ def _parse_response(response, model_name) -> ModelTurn:
         tool_calls=tool_calls,
         model=model,
         input_tokens=input_tokens,
+        cached_tokens=cached_tokens,
         output_tokens=output_tokens,
         thought_tokens=thought_tokens,
         tool_tokens=tool_tokens,
@@ -557,6 +560,7 @@ async def get_response(
     analytics = {
         "model": GEMINI_RESPONSE_MODEL,
         "input_tokens": 0,
+        "cached_tokens": 0,
         "output_tokens": 0,
         "thought_tokens": 0,
         "tool_tokens": 0,
@@ -685,13 +689,17 @@ async def _run_turn(
                 system_instruction, history, allowed_tools=allowed_tools
             )
             analytics["input_tokens"] += turn.input_tokens
+            analytics["cached_tokens"] += turn.cached_tokens
             analytics["output_tokens"] += turn.output_tokens
             analytics["thought_tokens"] += turn.thought_tokens
             analytics["tool_tokens"] += turn.tool_tokens
             analytics["total_tokens"] += turn.total_tokens
             analytics["model"] = turn.model or analytics["model"]
             last_finish_reason = turn.finish_reason
-            print(f"[TOKENS]: INPUT: {turn.input_tokens} OUTPUT: {turn.output_tokens}")
+            print(
+                f"[TOKENS]: INPUT: {turn.input_tokens} "
+                f"(CACHED: {turn.cached_tokens}) OUTPUT: {turn.output_tokens}"
+            )
 
             _print_thought_summary(turn.thoughts)
             analytics["thought_signatures"].extend(

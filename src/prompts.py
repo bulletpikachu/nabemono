@@ -41,6 +41,9 @@ def load_interrupt_check():
     return load_prompt_file(PROMPTS_PATH / "interrupt_check.txt")
 
 
+_TURN_CONTEXT_TAG = re.compile(r"</?turn_context>", re.IGNORECASE)
+
+
 def clean_content(message):
     content = message.content
 
@@ -48,7 +51,7 @@ def clean_content(message):
         content = content.replace(f"<@{user.id}>", f"@{user.name}")
         content = content.replace(f"<@!{user.id}>", f"@{user.name}")
 
-    return content
+    return _TURN_CONTEXT_TAG.sub("", content)
 
 
 def _omitted(size_chars, mime_type=None):
@@ -203,6 +206,15 @@ _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 # Always filled, so they never decide whether a paragraph is dropped.
 _ALWAYS_SET = {"time", "user"}
 
+TURN_CONTEXT_TEMPLATE = """current time: {time}
+
+how you feel about {user} (built up from how they've treated you over time; it only applies to them):
+{affection}
+
+{autonomy}
+
+{target}"""
+
 
 def render_template(template, values):
     """Fill template's {placeholders} from values. A paragraph (text between blank
@@ -251,25 +263,27 @@ async def build_prompt(
         image for context_message in context for image in getattr(context_message, "images", [])
     ]
     if vision.native_mode():
-        # Attach only the most recent images; older ones stay as id markers.
-        attach_ids = {image.image_id for image in context_images[-NATIVE_IMAGE_LIMIT:]} if NATIVE_IMAGE_LIMIT > 0 else set()
+        # Keep all non-detached images inline during a watermark cycle; older
+        # surviving images are marked inline_detached on watermark compaction
+        # so the prompt prefix stays cacheable.
+        if NATIVE_IMAGE_LIMIT > 0:
+            attach_ids = {
+                image.image_id
+                for image in context_images
+                if not getattr(image, "inline_detached", False)
+            }
+        else:
+            attach_ids = set()
     else:
         attach_ids = None
         await vision.wait_for_descriptions(context_images)
-    # Tool results stay in full only for the most recent message nabemono
-    # answered (so "continue" and follow-ups see them); older ones are trimmed.
-    answered = [i for i, m in enumerate(context) if _has_reply_steps(m)]
-    latest_answered = answered[-1] if answered else None
     chat_history = []
-    for index, context_message in enumerate(context):
-        turns = message_to_turn(context_message, attach_ids)
-        if latest_answered is not None and index < latest_answered:
-            turns = [trim_tool_result(step) for step in turns]
-        chat_history.extend(turns)
+    for context_message in context:
+        chat_history.extend(message_to_turn(context_message, attach_ids))
 
     # BUILD PROMPT
-    # system_prompt.txt marks every inserted piece with a {placeholder}. Keep
-    # them at the end of the file: the text before them stays identical between requests.
+    # Keep system_prompt 100% static for Gemini prefix caching; append per-turn
+    # dynamic metadata as a trailing <turn_context> block at the end of contents.
     user = message.author.name
     autonomy_note = ""
     target = ""
@@ -280,13 +294,18 @@ async def build_prompt(
             target = _join_target_note(message, context)
     elif anchor_index is not None and anchor_index < len(context) - 1:
         target = _join_target_note(message, context)
-    prompt = render_template(system_prompt, {
+    turn_context_body = render_template(TURN_CONTEXT_TEMPLATE, {
         "time": format_current_time(datetime.now(timezone.utc)),
         "user": user,
         "affection": load_affection(affection).replace("{user}", user).strip(),
         "autonomy": autonomy_note.replace("{user}", user).strip(),
         "target": target,
     })
+    chat_history.append({
+        "type": "user_input",
+        "content": [{"type": "text", "text": f"<turn_context>\n{turn_context_body}\n</turn_context>"}],
+    })
+    prompt = system_prompt.strip()
 
     # RETURN
     print(f"[PROMPT]: {prompt}")

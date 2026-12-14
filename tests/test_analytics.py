@@ -181,6 +181,34 @@ class ResponseAnalyticsTests(unittest.TestCase):
             legacy = store.find_by_message_id(31)
             self.assertIsNotNone(legacy)
             self.assertFalse(legacy.is_interim)
+            self.assertEqual(0, legacy.cached_tokens)
+
+    def test_cached_tokens_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "response-analytics.jsonl"
+            store = ResponseAnalyticsStore(path)
+            record = ResponseAnalytics(
+                message_id=40,
+                request_message_id=200,
+                channel_id=1,
+                model="gemini",
+                timestamp=datetime(2026, 7, 21, 12, 4, 0, tzinfo=timezone.utc),
+                latency_ms=120,
+                input_tokens=5000,
+                cached_tokens=4600,
+                output_tokens=40,
+                thought_tokens=10,
+                tool_tokens=0,
+                total_tokens=5050,
+                tool_steps=0,
+            )
+
+            store.append(record)
+            loaded = store.find_by_message_id(40)
+
+            self.assertIsNotNone(loaded)
+            self.assertEqual(4600, loaded.cached_tokens)
+            self.assertIn('"cached_tokens": 4600', path.read_text(encoding="utf-8"))
 
 
 class AutonomyAnalyticsTests(unittest.TestCase):

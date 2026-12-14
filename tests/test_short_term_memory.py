@@ -254,6 +254,84 @@ class ShortTermMemoryTests(unittest.IsolatedAsyncioTestCase):
             await memory.add_message(self.make_discord_message(id=101))
             self.assertIsNone(attachment_registry.get_file(file_id))
 
+    async def test_watermark_eviction_grows_to_high_then_trims_to_low(self):
+        memory = MemoryManager(max_messages=5, low_watermark=2)
+
+        for msg_id in range(1, 6):
+            await memory.add_message(self.make_discord_message(id=msg_id))
+        self.assertEqual([1, 2, 3, 4, 5], [m.id for m in memory.get_messages(10)])
+
+        # 6th message exceeds high watermark (5) -> drops oldest 4 down to low watermark (2).
+        await memory.add_message(self.make_discord_message(id=6))
+        self.assertEqual([5, 6], [m.id for m in memory.get_messages(10)])
+
+        # Next 3 messages grow cleanly without shifting index 0.
+        for msg_id in range(7, 10):
+            await memory.add_message(self.make_discord_message(id=msg_id))
+        self.assertEqual([5, 6, 7, 8, 9], [m.id for m in memory.get_messages(10)])
+
+    async def test_watermark_compaction_trims_surviving_older_tool_result(self):
+        memory = MemoryManager(
+            max_messages=4,
+            low_watermark=3,
+            old_tool_result_max_chars=50,
+        )
+        for msg_id in range(1, 5):
+            await memory.add_message(self.make_discord_message(id=msg_id))
+        m3, m4 = memory.get_messages(10)[2], memory.get_messages(10)[3]
+        for msg, ch in ((m3, "a"), (m4, "b")):
+            memory.dump_steps(
+                msg,
+                [
+                    {"type": "function_call", "id": f"c{msg.id}", "name": "visit_page", "arguments": {}},
+                    {"type": "function_result", "name": "visit_page", "call_id": f"c{msg.id}",
+                     "result": [{"type": "text", "text": ch * 200}]},
+                    {"type": "assistant_message", "content": [{"type": "text", "text": "done"}]},
+                ],
+            )
+
+        # Mid-cycle: both tool results remain intact.
+        self.assertEqual("a" * 200, m3.steps_dump[1]["result"][0]["text"])
+        self.assertEqual("b" * 200, m4.steps_dump[1]["result"][0]["text"])
+
+        # Trigger compaction: [1,2,3,4,5] -> [3,4,5], both m3 and m4 survive.
+        await memory.add_message(self.make_discord_message(id=5))
+
+        self.assertIn("omitted", m3.steps_dump[1]["result"][0]["text"])
+        self.assertEqual("b" * 200, m4.steps_dump[1]["result"][0]["text"])
+
+    async def test_watermark_compaction_detaches_older_images_and_enforces_byte_cap(self):
+        with TemporaryDirectory() as cache_dir:
+            memory = MemoryManager(
+                max_messages=5,
+                low_watermark=4,
+                image_cache_dir=cache_dir,
+                native_image_limit=2,
+                native_image_total_max_bytes=100,
+            )
+            for msg_id in range(1, 4):
+                await memory.add_message(
+                    self.make_discord_message(
+                        id=msg_id,
+                        attachments=[FakeAttachment(id=msg_id, filename=f"{msg_id}.png", data=b"x" * 20)],
+                    )
+                )
+
+            # Mid-cycle (3 images, 60 B <= 100 B, len 3 <= 5): all 3 stay attached!
+            imgs = [m.images[0] for m in memory.get_messages(10)]
+            self.assertEqual([False, False, False], [img.inline_detached for img in imgs])
+
+            # 4th message with 50 B pushes total to 110 B > 100 B -> triggers early compaction
+            # down to native_image_limit=2 (newest 2 stay attached, oldest 2 detached).
+            await memory.add_message(
+                self.make_discord_message(
+                    id=4,
+                    attachments=[FakeAttachment(id=4, filename="4.png", data=b"x" * 50)],
+                )
+            )
+            imgs = [m.images[0] for m in memory.get_messages(10)]
+            self.assertEqual([True, True, False, False], [img.inline_detached for img in imgs])
+
 
 if __name__ == "__main__":
     unittest.main()

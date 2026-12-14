@@ -29,6 +29,7 @@ class ResponseAnalytics:
     thought_signatures: list[str] = field(default_factory=list)
     tool_results: list[dict] = field(default_factory=list)
     is_interim: bool = False     # True when this Discord message was sent mid-turn via interim_message
+    cached_tokens: int = 0       # Subset of input_tokens served from Gemini prompt cache
 
 
 class ResponseAnalyticsStore:
@@ -95,6 +96,7 @@ class ResponseAnalyticsStore:
             "timestamp": analytics.timestamp.isoformat(),
             "latency_ms": analytics.latency_ms,
             "input_tokens": analytics.input_tokens,
+            "cached_tokens": analytics.cached_tokens,
             "output_tokens": analytics.output_tokens,
             "thought_tokens": analytics.thought_tokens,
             "tool_tokens": analytics.tool_tokens,
@@ -122,6 +124,7 @@ class ResponseAnalyticsStore:
             timestamp=timestamp,
             latency_ms=int(data.get("latency_ms", 0)),
             input_tokens=int(data.get("input_tokens", 0)),
+            cached_tokens=int(data.get("cached_tokens", 0)),
             output_tokens=int(data.get("output_tokens", 0)),
             thought_tokens=int(data.get("thought_tokens", 0)),
             tool_tokens=int(data.get("tool_tokens", 0)),

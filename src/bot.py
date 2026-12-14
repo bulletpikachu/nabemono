@@ -5,8 +5,12 @@ from src.config import (
     CHANNEL_IDS,
     MESSAGE_INDEX_AUTO_BACKFILL,
     MESSAGE_INDEX_BACKFILL_LIMIT,
+    NATIVE_IMAGE_LIMIT,
+    NATIVE_IMAGE_TOTAL_MAX_BYTES,
+    OLD_TOOL_RESULT_MAX_CHARS,
     OWNER_ID,
     PERSONA_DASHBOARD_PASSWORD,
+    RESPONSE_HISTORY_HIGH_WATERMARK,
     RESPONSE_HISTORY_MESSAGES,
     TOKEN,
     WEB_BASE_URL,
@@ -72,7 +76,14 @@ client = NabemonoBot()
 register_canvas_commands(client)
 register_iou_commands(client)
 
-response_memory = MemoryManager(max_messages=RESPONSE_HISTORY_MESSAGES, describe_images=True)
+response_memory = MemoryManager(
+    max_messages=max(RESPONSE_HISTORY_HIGH_WATERMARK, RESPONSE_HISTORY_MESSAGES),
+    low_watermark=RESPONSE_HISTORY_MESSAGES,
+    describe_images=True,
+    old_tool_result_max_chars=OLD_TOOL_RESULT_MAX_CHARS,
+    native_image_limit=NATIVE_IMAGE_LIMIT,
+    native_image_total_max_bytes=NATIVE_IMAGE_TOTAL_MAX_BYTES,
+)
 autonomy_analytics_store = AutonomyAnalyticsStore()
 autonomy = AutonomyManager(
     response_memory,
@@ -125,6 +136,7 @@ def _store_response_analytics(
         timestamp=response_time,
         latency_ms=latency_ms,
         input_tokens=analytics_info["input_tokens"],
+        cached_tokens=analytics_info.get("cached_tokens", 0),
         output_tokens=analytics_info["output_tokens"],
         thought_tokens=analytics_info["thought_tokens"],
         tool_tokens=analytics_info["tool_tokens"],
@@ -286,12 +298,13 @@ async def analytics(interaction: discord.Interaction, limit: int = 5):
 
 
 def _format_info_message(record):
+    cache_pct = (record.cached_tokens / record.input_tokens * 100) if record.input_tokens else 0.0
     return (
         f"```Message #{record.message_id}\n"
         f"{'Interim: yes\n' if record.is_interim else ''}"
         f"Requested by #{record.request_message_id}\n"
         f"Completed by {record.model}\n\n"
-        f"Input: {record.input_tokens}\n"
+        f"Input: {record.input_tokens} ({record.cached_tokens} cached, {cache_pct:.0f}%)\n"
         f"Output: {record.output_tokens}\n"
         f"Thought: {record.thought_tokens}\n"
         f"Tool: {record.tool_tokens}\n"

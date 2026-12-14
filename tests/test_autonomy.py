@@ -699,7 +699,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         request = AsyncMock(side_effect=[call, done])
         execute = AsyncMock(return_value="should not run")
         with (
-            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),
+            patch("src.prompts.load_system_prompt", return_value="static persona"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch("src.response._request_completion", new=request),
             patch("src.response.execute_tool_call", new=execute),
@@ -711,8 +711,11 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["try ichiran"], output)
         self.assertEqual("join", analytics["autonomous"])
         system = request.await_args_list[0].args[0]
-        self.assertIn("Nobody mentioned you this time", system)
-        self.assertIn("alice's message", system)
+        history = request.await_args_list[0].args[1]
+        turn_context = history[0]["content"][0]["text"]
+        self.assertEqual("static persona", system)
+        self.assertIn("Nobody mentioned you this time", turn_context)
+        self.assertIn("alice's message", turn_context)
         self.assertEqual({"web_search"}, request.await_args_list[0].kwargs["allowed_tools"])
         execute.assert_not_awaited()
         self.assertIn("isn't available", analytics["tool_results"][0]["result"])
@@ -721,7 +724,7 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
         done = ModelTurn(text="sure.")
         request = AsyncMock(return_value=done)
         with (
-            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),
+            patch("src.prompts.load_system_prompt", return_value="static persona"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch("src.response._request_completion", new=request),
             patch("builtins.print"),
@@ -730,22 +733,26 @@ class AutonomousReplyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual("reply", analytics["autonomous"])
         system = request.await_args.args[0]
-        self.assertIn("talking to you without @-mentioning you", system)
-        self.assertNotIn("Nobody mentioned you this time", system)
+        turn_context = request.await_args.args[1][0]["content"][0]["text"]
+        self.assertEqual("static persona", system)
+        self.assertIn("talking to you without @-mentioning you", turn_context)
+        self.assertNotIn("Nobody mentioned you this time", turn_context)
         self.assertIsNone(request.await_args.kwargs["allowed_tools"])
 
     async def test_normal_reply_is_unrestricted_and_unmarked(self):
         done = ModelTurn(text="hi.")
         request = AsyncMock(return_value=done)
         with (
-            patch("src.prompts.load_system_prompt", return_value="persona {affection} {time}\n\n{autonomy}"),
+            patch("src.prompts.load_system_prompt", return_value="static persona"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch("src.response._request_completion", new=request),
             patch("builtins.print"),
         ):
             await get_response(msg(1, "alice", "hi"))
 
-        self.assertNotIn(prompts.load_autonomy_note().strip()[:20], request.await_args.args[0])
+        turn_context = request.await_args.args[1][0]["content"][0]["text"]
+        self.assertEqual("static persona", request.await_args.args[0])
+        self.assertNotIn(prompts.load_autonomy_note().strip()[:20], turn_context)
         self.assertIsNone(request.await_args.kwargs["allowed_tools"])
 
 

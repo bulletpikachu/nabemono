@@ -70,15 +70,17 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, len(turns[0]["content"]))
         self.assertIn("not attached", turns[0]["content"][0]["text"])
 
-    async def test_build_prompt_attaches_only_most_recent_images(self):
+    async def test_build_prompt_attaches_non_detached_images_and_marks_detached(self):
+        img1 = self.image("img1")
+        img1.inline_detached = True
         context = [
-            self.message(1, [self.image("img1"), self.image("img2")]),
+            self.message(1, [img1, self.image("img2")]),
             self.message(2, [self.image("img3")]),
         ]
         memory = SimpleNamespace(get_messages=lambda *args: context)
         with (
             patch.object(prompts, "NATIVE_IMAGE_LIMIT", 2),
-            patch("src.prompts.load_system_prompt", return_value="{affection} {time}"),
+            patch("src.prompts.load_system_prompt", return_value="static persona"),
             patch("src.prompts.load_affection", return_value="neutral"),
             patch.object(vision, "wait_for_descriptions") as wait,
         ):
@@ -90,6 +92,24 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[img1: earlier image, not attached", turns[0]["content"][0]["text"])
         self.assertIn("[img2: image attached]", turns[0]["content"][0]["text"])
         self.assertIn("[img3: image attached]", turns[1]["content"][0]["text"])
+
+    async def test_build_prompt_keeps_images_attached_mid_cycle(self):
+        context = [
+            self.message(1, [self.image("img1"), self.image("img2")]),
+            self.message(2, [self.image("img3")]),
+        ]
+        memory = SimpleNamespace(get_messages=lambda *args: context)
+        with (
+            patch.object(prompts, "NATIVE_IMAGE_LIMIT", 2),
+            patch("src.prompts.load_system_prompt", return_value="static persona"),
+            patch("src.prompts.load_affection", return_value="neutral"),
+            patch.object(vision, "wait_for_descriptions") as wait,
+        ):
+            _, turns = await build_prompt(context[-1], memory=memory)
+
+        wait.assert_not_called()
+        attached = [block for turn in turns for block in turn["content"] if block["type"] == "image"]
+        self.assertEqual(3, len(attached))
 
     def test_request_carries_inline_image_parts(self):
         turns = message_to_turn(self.message(1, [self.image("img1")]), attach_ids={"img1"})

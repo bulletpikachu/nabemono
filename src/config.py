@@ -36,10 +36,16 @@ AUTONOMY_REPLY_FOLLOWUP_MESSAGES = int(os.getenv("AUTONOMY_REPLY_FOLLOWUP_MESSAG
 AUTONOMY_LOG = (os.getenv("AUTONOMY_LOG") or "").strip().lower() in {"1", "true", "yes", "on"}
 
 # Messages per channel kept in short-term memory and sent to the response model
-# (the autonomy decision model reads the same messages).
+# (the autonomy decision model reads the same messages). Memory grows up to
+# RESPONSE_HISTORY_HIGH_WATERMARK and evicts down to RESPONSE_HISTORY_MESSAGES
+# (the low watermark) in one batch so the conversation prefix stays cacheable.
 RESPONSE_HISTORY_MESSAGES = int(os.getenv("RESPONSE_HISTORY_MESSAGES", "40"))
+RESPONSE_HISTORY_HIGH_WATERMARK = int(
+    os.getenv("RESPONSE_HISTORY_HIGH_WATERMARK", "100")
+)
 # Tool results from earlier replies longer than this are replaced with a short
-# note in the prompt. The most recent reply's results are always sent in full.
+# note when a channel compacts at watermark eviction. The most recent reply's
+# results are always kept in full.
 OLD_TOOL_RESULT_MAX_CHARS = int(os.getenv("OLD_TOOL_RESULT_MAX_CHARS", "500"))
 
 # Tool rounds allowed in one reply, and what nabemono says when it runs out.
@@ -75,9 +81,13 @@ GEMINI_VISION_MODEL = (os.getenv("GEMINI_VISION_MODEL") or "gemini-3.5-flash-lit
 # to Gemini; "describe" sends Gemini's text description in each image's place.
 # Native mode also drops the inspect_image tool.
 RESPONSE_IMAGE_MODE = (os.getenv("RESPONSE_IMAGE_MODE") or "native").strip().lower()
-# Native mode attaches at most this many of the most recent images per request.
+# Native mode trims attached images down to this many on watermark compaction
+# (and triggers early compaction if total attached image bytes exceed the cap).
 NATIVE_IMAGE_LIMIT = int(os.getenv("NATIVE_IMAGE_LIMIT", "4"))
 NATIVE_IMAGE_MAX_BYTES = int(os.getenv("NATIVE_IMAGE_MAX_BYTES", str(5 * 1024 * 1024)))
+NATIVE_IMAGE_TOTAL_MAX_BYTES = int(
+    os.getenv("NATIVE_IMAGE_TOTAL_MAX_BYTES", str(18 * 1024 * 1024))
+)
 VISION_DESCRIPTION_TIMEOUT = float(os.getenv("VISION_DESCRIPTION_TIMEOUT", "20"))
 
 AFFECTION_PATH = os.getenv("AFFECTION_PATH", "affection.csv")

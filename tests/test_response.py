@@ -41,6 +41,7 @@ def fake_gemini_response(
     *,
     model_version="gemini-test",
     prompt_tokens=10,
+    cached_tokens=0,
     output_tokens=5,
     thought_tokens=0,
     tool_tokens=0,
@@ -49,6 +50,7 @@ def fake_gemini_response(
 ):
     usage = SimpleNamespace(
         prompt_token_count=prompt_tokens,
+        cached_content_token_count=cached_tokens,
         candidates_token_count=output_tokens,
         thoughts_token_count=thought_tokens,
         tool_use_prompt_token_count=tool_tokens,
@@ -823,6 +825,7 @@ class ResponseParsingTests(unittest.TestCase):
             parts,
             model_version="gemini-3.5-flash",
             prompt_tokens=100,
+            cached_tokens=80,
             output_tokens=20,
             thought_tokens=15,
             tool_tokens=8,
@@ -834,6 +837,7 @@ class ResponseParsingTests(unittest.TestCase):
 
         self.assertEqual("gemini-3.5-flash", turn.model)
         self.assertEqual(100, turn.input_tokens)
+        self.assertEqual(80, turn.cached_tokens)
         self.assertEqual(20, turn.output_tokens)
         self.assertEqual(15, turn.thought_tokens)
         self.assertEqual(8, turn.tool_tokens)
