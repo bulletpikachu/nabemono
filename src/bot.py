@@ -11,6 +11,7 @@ from src.config import (
     OWNER_ID,
     PERSONA_DASHBOARD_PASSWORD,
     RESPONSE_HISTORY_HIGH_WATERMARK,
+    RESPONSE_HISTORY_MAX_CHARS,
     RESPONSE_HISTORY_MESSAGES,
     TOKEN,
     WEB_BASE_URL,
@@ -83,6 +84,7 @@ response_memory = MemoryManager(
     old_tool_result_max_chars=OLD_TOOL_RESULT_MAX_CHARS,
     native_image_limit=NATIVE_IMAGE_LIMIT,
     native_image_total_max_bytes=NATIVE_IMAGE_TOTAL_MAX_BYTES,
+    max_context_chars=RESPONSE_HISTORY_MAX_CHARS,
 )
 autonomy_analytics_store = AutonomyAnalyticsStore()
 autonomy = AutonomyManager(

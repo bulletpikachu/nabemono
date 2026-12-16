@@ -41,8 +41,11 @@ AUTONOMY_LOG = (os.getenv("AUTONOMY_LOG") or "").strip().lower() in {"1", "true"
 # (the low watermark) in one batch so the conversation prefix stays cacheable.
 RESPONSE_HISTORY_MESSAGES = int(os.getenv("RESPONSE_HISTORY_MESSAGES", "40"))
 RESPONSE_HISTORY_HIGH_WATERMARK = int(
-    os.getenv("RESPONSE_HISTORY_HIGH_WATERMARK", "100")
+    os.getenv("RESPONSE_HISTORY_HIGH_WATERMARK", "65")
 )
+# Trigger early compaction if stored channel text + tool results exceed this
+# character budget (~20k tokens), preventing stale tool dumps from bloating a cycle.
+RESPONSE_HISTORY_MAX_CHARS = int(os.getenv("RESPONSE_HISTORY_MAX_CHARS", "80000"))
 # Tool results from earlier replies longer than this are replaced with a short
 # note when a channel compacts at watermark eviction. The most recent reply's
 # results are always kept in full.

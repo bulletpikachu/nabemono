@@ -332,6 +332,35 @@ class ShortTermMemoryTests(unittest.IsolatedAsyncioTestCase):
             imgs = [m.images[0] for m in memory.get_messages(10)]
             self.assertEqual([True, True, False, False], [img.inline_detached for img in imgs])
 
+    async def test_max_context_chars_triggers_early_compaction_on_tool_bloat(self):
+        memory = MemoryManager(
+            max_messages=10,
+            low_watermark=3,
+            old_tool_result_max_chars=50,
+            max_context_chars=400,
+        )
+        for msg_id in range(1, 4):
+            await memory.add_message(self.make_discord_message(id=msg_id))
+        m1, m2 = memory.get_messages(10)[0], memory.get_messages(10)[1]
+        for msg, ch in ((m1, "a"), (m2, "b")):
+            memory.dump_steps(
+                msg,
+                [
+                    {"type": "function_call", "id": f"c{msg.id}", "name": "visit_page", "arguments": {}},
+                    {"type": "function_result", "name": "visit_page", "call_id": f"c{msg.id}",
+                     "result": [{"type": "text", "text": ch * 200}]},
+                    {"type": "assistant_message", "content": [{"type": "text", "text": "done"}]},
+                ],
+            )
+
+        # Next message sees total > 300 chars and compacts early (trims m1's tool result, keeps m2's).
+        await memory.add_message(self.make_discord_message(id=4))
+
+        self.assertIn("omitted", m1.steps_dump[1]["result"][0]["text"])
+        self.assertEqual("b" * 200, m2.steps_dump[1]["result"][0]["text"])
+        # Because trimming m1 brought total back under 300 chars, no messages were evicted early.
+        self.assertEqual([1, 2, 3, 4], [m.id for m in memory.get_messages(10)])
+
 
 if __name__ == "__main__":
     unittest.main()

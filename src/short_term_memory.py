@@ -84,6 +84,7 @@ class MemoryManager:
         old_tool_result_max_chars=None,
         native_image_limit=None,
         native_image_total_max_bytes=None,
+        max_context_chars=None,
     ):
         self.max_messages = max(1, int(max_messages))
         if low_watermark is None:
@@ -94,6 +95,7 @@ class MemoryManager:
         self.old_tool_result_max_chars = old_tool_result_max_chars
         self.native_image_limit = native_image_limit
         self.native_image_total_max_bytes = native_image_total_max_bytes
+        self.max_context_chars = max_context_chars
         self.image_cache_dir = Path(
             image_cache_dir or os.getenv("IMAGE_CACHE_DIR", ".cache/images")
         )
@@ -111,13 +113,67 @@ class MemoryManager:
 
         evicted = False
         if len(channel_messages) > self.max_messages:
-            while len(channel_messages) > self.low_watermark:
-                oldest = channel_messages.popleft()
-                self._release_cached_attachments(oldest)
+            self._evict_to_low_watermark(channel_messages)
             evicted = True
 
-        if evicted or self._exceeds_inline_image_bytes(channel_messages):
+        over_chars = self._exceeds_context_chars(channel_messages)
+        if evicted or over_chars or self._exceeds_inline_image_bytes(channel_messages):
             self._compact_channel(channel_messages)
+            if (
+                not evicted
+                and over_chars
+                and len(channel_messages) > self.low_watermark
+                and self._exceeds_context_chars(channel_messages)
+            ):
+                self._evict_to_low_watermark(channel_messages)
+                self._compact_channel(channel_messages)
+
+    def _evict_to_low_watermark(self, channel_messages):
+        while len(channel_messages) > self.low_watermark:
+            oldest = channel_messages.popleft()
+            self._release_cached_attachments(oldest)
+
+    @staticmethod
+    def _message_chars(message):
+        total = len(getattr(message, "content", None) or "")
+        for step in getattr(message, "steps_dump", None) or []:
+            step_type = step.get("type")
+            if step_type == "function_result":
+                result = step.get("result")
+                if isinstance(result, list):
+                    total += sum(
+                        len(block.get("text", ""))
+                        for block in result
+                        if isinstance(block, dict) and block.get("type") == "text"
+                    )
+                elif result:
+                    total += len(str(result))
+            elif step_type == "assistant_message":
+                content = step.get("content")
+                if isinstance(content, list):
+                    total += sum(
+                        len(block.get("text", ""))
+                        for block in content
+                        if isinstance(block, dict) and block.get("type") == "text"
+                    )
+                elif content:
+                    total += len(str(content))
+            elif step_type == "thought":
+                summary = step.get("summary")
+                if isinstance(summary, list):
+                    total += sum(
+                        len(block.get("text", ""))
+                        for block in summary
+                        if isinstance(block, dict) and block.get("type") == "text"
+                    )
+                elif summary:
+                    total += len(str(summary))
+        return total
+
+    def _exceeds_context_chars(self, channel_messages):
+        if not self.max_context_chars or self.max_context_chars <= 0:
+            return False
+        return sum(self._message_chars(msg) for msg in channel_messages) > self.max_context_chars
 
     def _exceeds_inline_image_bytes(self, channel_messages):
         if not self.native_image_total_max_bytes or self.native_image_total_max_bytes <= 0:
