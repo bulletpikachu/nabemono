@@ -32,8 +32,20 @@ AUTONOMY_REPLY_MIN_CONFIDENCE = float(os.getenv("AUTONOMY_REPLY_MIN_CONFIDENCE",
 # It runs right away on each of this many messages after nabemono sends a
 # message, and not otherwise. 0 turns the reply check off.
 AUTONOMY_REPLY_FOLLOWUP_MESSAGES = int(os.getenv("AUTONOMY_REPLY_FOLLOWUP_MESSAGES", "10"))
-# Detailed autonomy logging (same as running with --log-autonomy).
-AUTONOMY_LOG = (os.getenv("AUTONOMY_LOG") or "").strip().lower() in {"1", "true", "yes", "on"}
+# Verbose logging for autonomy and reaction decisions (same as -v / --verbose).
+# AUTONOMY_LOG is kept as a backward-compatible alias.
+VERBOSE = (
+    os.getenv("VERBOSE") or os.getenv("AUTONOMY_LOG") or ""
+).strip().lower() in {"1", "true", "yes", "on"}
+AUTONOMY_LOG = VERBOSE
+
+# Autonomous emoji reactions: triggered in any channel once a message reaches
+# REACTION_MIN_COUNT total reactions. Set to 0 to disable.
+REACTION_MIN_COUNT = int(os.getenv("REACTION_MIN_COUNT", "5"))
+REACTION_MIN_CONFIDENCE = float(os.getenv("REACTION_MIN_CONFIDENCE", "0.45"))
+REACTION_MAX_MESSAGE_AGE_SECONDS = float(
+    os.getenv("REACTION_MAX_MESSAGE_AGE_SECONDS", "86400")
+)
 
 # Messages per channel kept in short-term memory and sent to the response model
 # (the autonomy decision model reads the same messages). Memory grows up to

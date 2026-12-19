@@ -24,6 +24,7 @@ from src.quotes import get_clear_quote
 from src.classifier import affection_classifier
 from src.response import get_response
 from src.autonomy import AutonomyManager
+from src.reactions import ReactionManager
 from src.turns import TurnCoordinator
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 from src.analytics import AutonomyAnalyticsStore, ResponseAnalytics, ResponseAnalyticsStore
@@ -92,6 +93,7 @@ autonomy = AutonomyManager(
     respond=lambda target, kind: turn_coordinator.submit_autonomous(target, kind),
     on_decision=autonomy_analytics_store.append,
 )
+reaction_manager = ReactionManager(response_memory)
 turn_coordinator = TurnCoordinator(
     response_memory,
     respond=lambda turn: _reply_turn(turn),
@@ -606,6 +608,11 @@ async def _send_reply(turn):
                 message,
                 analytics_info,
             )
+
+
+@client.event
+async def on_raw_reaction_add(payload):
+    await reaction_manager.handle_raw_reaction_add(client, payload)
 
 
 @client.event

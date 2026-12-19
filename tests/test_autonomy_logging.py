@@ -137,12 +137,14 @@ class MainFlagTests(unittest.TestCase):
     def test_log_autonomy_flag_turns_on_detailed_mode(self):
         from src import main as entry
 
-        autonomy.set_verbose(False)
-        with patch("src.bot.run_bot") as run_bot:
-            entry.main(["--log-autonomy"])
+        for flag in ("--verbose", "-v", "--log-autonomy"):
+            with self.subTest(flag=flag):
+                autonomy.set_verbose(False)
+                with patch("src.bot.run_bot") as run_bot:
+                    entry.main([flag])
 
-        self.assertTrue(autonomy.verbose())
-        run_bot.assert_called_once()
+                self.assertTrue(autonomy.verbose())
+                run_bot.assert_called_once()
 
     def test_without_flag_mode_is_unchanged(self):
         from src import main as entry

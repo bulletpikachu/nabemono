@@ -318,7 +318,7 @@ class AutonomyManager:
     def startup_summary(self):
         if not self.channel_ids:
             return "no channel set; set CHANNEL_ID to enable autonomous replies"
-        detail = "detailed logging on" if _verbose else "detailed logging off (--log-autonomy)"
+        detail = "detailed logging on" if _verbose else "detailed logging off (--verbose)"
         return f"{self.status()}; {detail}"
 
     def status(self):

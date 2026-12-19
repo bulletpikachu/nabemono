@@ -41,6 +41,10 @@ def load_interrupt_check():
     return load_prompt_file(PROMPTS_PATH / "interrupt_check.txt")
 
 
+def load_reaction_decision():
+    return load_prompt_file(PROMPTS_PATH / "reaction_decision.txt")
+
+
 _TURN_CONTEXT_TAG = re.compile(r"</?turn_context>", re.IGNORECASE)
 
 
