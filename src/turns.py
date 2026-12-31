@@ -48,11 +48,7 @@ def _clean_text(message):
 def _format_message_line(message):
     text = _clean_text(message)
     for image in getattr(message, "images", None) or []:
-        text += " " + (
-            vision.native_placeholder(image, attached=False)
-            if vision.native_mode()
-            else vision.image_placeholder(image)
-        )
+        text += " " + vision.native_placeholder(image, attached=False)
     author = getattr(getattr(message, "author", None), "name", None) or "unknown"
     reply_context = getattr(message, "reply_context", None)
     marker = f" ({reply_context})" if reply_context else ""
@@ -243,7 +239,7 @@ class TurnCoordinator:
             return
 
         if mentioned:
-            self._enqueue_turn(state, message, autonomous=False, count_mention=False)
+            self._enqueue_turn(state, message, autonomous=False)
 
     async def submit_autonomous(self, target, kind):
         """Enqueue an autonomous reply ('reply' or 'join') and wait for it to finish."""
@@ -255,7 +251,6 @@ class TurnCoordinator:
             state,
             target,
             autonomous=kind,
-            count_mention=False,
             done_future=done_future,
         )
         return await done_future
@@ -266,12 +261,9 @@ class TurnCoordinator:
         message,
         *,
         autonomous,
-        count_mention,
         done_future=None,
     ):
         channel_id = message.channel.id
-        if count_mention and not autonomous:
-            self._acquire_mention(channel_id)
         turn = _Turn(
             channel_id=channel_id,
             owner_message=message,
@@ -289,14 +281,14 @@ class TurnCoordinator:
             new_message, mentioned = turn.pending_checks.popleft()
             if state.active is not turn or not self._can_interrupt(turn):
                 if mentioned:
-                    self._enqueue_turn(state, new_message, autonomous=False, count_mention=False)
+                    self._enqueue_turn(state, new_message, autonomous=False)
                 continue
 
             should_interrupt = await self._check_interrupt(state, turn, new_message, mentioned)
             if should_interrupt and state.active is turn and self._can_interrupt(turn):
                 self._apply_interruption(state, turn, new_message, mentioned)
             elif mentioned:
-                self._enqueue_turn(state, new_message, autonomous=False, count_mention=False)
+                self._enqueue_turn(state, new_message, autonomous=False)
 
     async def _check_interrupt(self, state, turn, new_message, mentioned):
         queued_ids = {t.owner_message.id for t in state.queue}

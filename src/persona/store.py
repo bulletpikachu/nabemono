@@ -33,16 +33,15 @@ class PersonaFact:
     updated_at: str
     match: str | None = None
 
-    def public_payload(self, *, include_aliases: bool = True) -> dict[str, object]:
+    def public_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "id": self.id,
             "key": self.key,
             "value": self.value,
+            "aliases": list(self.aliases),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
-        if include_aliases:
-            payload["aliases"] = list(self.aliases)
         if self.match is not None:
             payload["match"] = self.match
         return payload
@@ -387,3 +386,8 @@ class PersonaStore:
             )
             for _, fact, match in ranked[:limit]
         ]
+
+
+from src.config import PERSONA_DB_PATH  # noqa: E402
+
+persona_store = PersonaStore(PERSONA_DB_PATH)

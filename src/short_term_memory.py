@@ -17,11 +17,9 @@ class StoredImage:
         self.content_type = content_type
         self.size = size
         self.cache_path = str(cache_path)
-        # Set by src.vision.register when descriptions are enabled.
+        # Set by src.vision.register while in short-term memory.
         self.image_id = None
         self.channel_id = None
-        self.description = None
-        self.description_task = None
         # Set during watermark compaction so older surviving images become
         # text markers without mutating the prompt prefix mid-cycle.
         self.inline_detached = False
@@ -80,7 +78,6 @@ class MemoryManager:
         max_messages=10,
         low_watermark=None,
         image_cache_dir=None,
-        describe_images=False,
         old_tool_result_max_chars=None,
         native_image_limit=None,
         native_image_total_max_bytes=None,
@@ -91,7 +88,6 @@ class MemoryManager:
             self.low_watermark = self.max_messages
         else:
             self.low_watermark = max(1, min(int(low_watermark), self.max_messages))
-        self.describe_images = describe_images
         self.old_tool_result_max_chars = old_tool_result_max_chars
         self.native_image_limit = native_image_limit
         self.native_image_total_max_bytes = native_image_total_max_bytes
@@ -101,8 +97,8 @@ class MemoryManager:
         )
         self._messages = {}
 
-    """Add a new message and evict down to low_watermark when exceeding max_messages."""
     async def add_message(self, message):
+        """Add a new message and evict down to low_watermark when exceeding max_messages."""
         channel_id = message.channel.id
         if channel_id not in self._messages:
             self._messages[channel_id] = deque()
@@ -291,10 +287,9 @@ class MemoryManager:
                 size=getattr(attachment, "size", len(image_bytes)),
                 cache_path=cache_path,
             )
-            if self.describe_images:
-                from src import vision
+            from src import vision
 
-                vision.register(image, message.channel.id)
+            vision.register(image, message.channel.id)
             images.append(image)
         return images
 
@@ -331,46 +326,16 @@ class MemoryManager:
         if message.channel.id in self._messages:
             for stored_message in self._messages.get(message.channel.id):
                 if stored_message.id == message.id:
-                    for step in steps:
-                        if hasattr(step, "model_dump"):
-                            stored_message.steps_dump.append(step.model_dump())
-                        else:
-                            stored_message.steps_dump.append(step)
+                    stored_message.steps_dump.extend(steps)
                     break
 
-    """Return stored messages in chronological order.
+    def get_messages(self, channel_id):
+        """Return stored messages in chronological order."""
+        return list(self._messages.get(channel_id, ()))
 
-    If exclude_last is True, the newest message is excluded.
-     """
-    def get_messages(self, channel_id, limit=None, exclude_last=False):
-        messages = list(self._messages.get(channel_id, ()))
-        if limit is not None:
-            messages = messages[-limit:]
-
-        if exclude_last and messages:
-            return messages[:-1]
-        return messages
-    
-    """Edit the content of the most recent message."""
-    def edit_last_message_content(self, channel_id, new_content):
-        if self._messages.get(channel_id):
-            last_message = self._messages[channel_id][-1]
-            last_message.content = new_content
-
-    """Remove and return the most recent message."""
-    def pop(self, channel_id):
-        if self._messages.get(channel_id):
-            message = self._messages[channel_id].pop()
-            self._release_cached_attachments(message)
-            return message
-        return None
-
-    """Remove all stored messages."""
     def clear(self):
+        """Remove all stored messages."""
         for messages in self._messages.values():
             for message in messages:
                 self._release_cached_attachments(message)
         self._messages.clear()
-
-    def __len__(self):
-        return len(self._messages)

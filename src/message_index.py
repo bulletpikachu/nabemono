@@ -226,8 +226,7 @@ def build_fts5_query(raw_query: str | None) -> str | None:
         stem = stem.replace('"', "")
         if not any(ch.isalnum() for ch in stem):
             continue
-        escaped = stem.replace('"', '""')
-        parts.append(f'"{escaped}"*' if prefix else f'"{escaped}"')
+        parts.append(f'"{stem}"*' if prefix else f'"{stem}"')
 
     return " ".join(parts) if parts else None
 
@@ -935,12 +934,9 @@ class MessageIndexStore:
                     data.get("embeds")
                 )
             else:
-                embeds = list(current.embeds)
-                embed_text = current.embed_text
-                has_embed = current.has_embed
-                emb_image = current.has_image and not att_image
-                emb_video = current.has_video and not att_video
-                emb_link = any(item.get("url") for item in current.embeds)
+                embeds, embed_text, has_embed, emb_image, emb_video, emb_link = _extract_embeds(
+                    current.embeds
+                )
 
             if "mentions" in data or "content" in data:
                 raw_mentions = data.get("mentions") if "mentions" in data else current.mentions
@@ -1473,11 +1469,6 @@ class MessageIndexStore:
             "oldest_created_at": _ts_to_iso(row["oldest_created_at"]),
             "newest_created_at": _ts_to_iso(row["newest_created_at"]),
         }
-
-    def rebuild_fts(self) -> None:
-        self._ensure_db()
-        with self._write_lock, closing(self._connect()) as connection, connection:
-            connection.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
 
     def check_fts_integrity(self) -> None:
         """Raise sqlite3.DatabaseError if the FTS5 index diverges from messages."""

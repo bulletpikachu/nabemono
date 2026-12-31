@@ -49,10 +49,6 @@ def _sanitize_filename(filename: str, fmt: str) -> str:
     return f"{stem}.{fmt}"
 
 
-def build_text_file(content: str) -> bytes:
-    return content.encode("utf-8")
-
-
 def _add_inline_markdown_runs(paragraph, text: str) -> None:
     pos = 0
     for match in _INLINE_MD_RE.finditer(text):
@@ -68,8 +64,6 @@ def _add_inline_markdown_runs(paragraph, text: str) -> None:
         elif token.startswith("*") and token.endswith("*"):
             run = paragraph.add_run(token[1:-1])
             run.italic = True
-        else:
-            paragraph.add_run(token)
         pos = match.end()
     if pos < len(text):
         paragraph.add_run(text[pos:])
@@ -199,7 +193,7 @@ async def send_file(
     if fmt == "docx":
         payload = build_docx_file(content)
     else:
-        payload = build_text_file(content)
+        payload = content.encode("utf-8")
 
     caption_text = (caption or "").strip()
     if len(caption_text) > 1900:

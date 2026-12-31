@@ -7,7 +7,7 @@ import json
 import math
 import operator
 import statistics
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -235,8 +235,6 @@ _SAFE_CONSTANTS: dict[str, Any] = {
     "e": math.e,
     "tau": math.tau,
     "inf": math.inf,
-    "True": True,
-    "False": False,
 }
 
 _SAFE_FUNCTIONS: dict[str, Any] = {
@@ -248,7 +246,7 @@ _SAFE_FUNCTIONS: dict[str, Any] = {
     "len": len,
     "pow": _safe_pow,
     "sqrt": math.sqrt,
-    "cbrt": getattr(math, "cbrt", lambda x: math.copysign(abs(x) ** (1 / 3), x)),
+    "cbrt": math.cbrt,
     "log": math.log,
     "log10": math.log10,
     "log2": math.log2,
@@ -417,9 +415,7 @@ def _serialize_result(value: Any) -> Any:
         if value.is_integer() and abs(value) < 1e15:
             return int(value)
         return round(value, 12)
-    if isinstance(value, tuple):
-        return [_serialize_result(v) for v in value]
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_serialize_result(v) for v in value]
     return value
 

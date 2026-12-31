@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import re
-from typing import Any, Literal
+from typing import Literal
 
 from src.config import IOU_DEFAULT_CURRENCY
 

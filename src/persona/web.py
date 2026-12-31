@@ -61,12 +61,21 @@ class PersonaDashboard:
         app.router.add_post("/api/persona", self.create_fact)
         app.router.add_put("/api/persona/{fact_id}", self.update_fact)
         app.router.add_delete("/api/persona/{fact_id}", self.delete_fact)
-        app.router.add_get("/assets/persona.css", self.stylesheet)
-        app.router.add_get("/assets/persona.js", self.javascript)
-        app.router.add_get("/assets/persona-login.js", self.login_javascript)
-        app.router.add_get("/assets/noto-sans-mono.woff2", self.font)
-        app.router.add_get("/assets/favicon.png", self.favicon)
-        app.router.add_get("/favicon.ico", self.favicon)
+        def _static_handler(path: Path):
+            async def _serve(_request: web.Request) -> web.FileResponse:
+                return web.FileResponse(path)
+
+            return _serve
+
+        for route, filename in (
+            ("/assets/persona.css", "persona.css"),
+            ("/assets/persona.js", "persona.js"),
+            ("/assets/persona-login.js", "login.js"),
+            ("/assets/noto-sans-mono.woff2", "noto-sans-mono.woff2"),
+            ("/assets/favicon.png", "favicon.png"),
+            ("/favicon.ico", "favicon.png"),
+        ):
+            app.router.add_get(route, _static_handler(STATIC_DIR / filename))
 
     def _disabled(self) -> None:
         if not self.password:
@@ -203,11 +212,7 @@ class PersonaDashboard:
 
     async def list_facts(self, request: web.Request) -> web.Response:
         session = self._require_session(request)
-        query = request.query.get("q", "").strip()
-        if query:
-            facts = await asyncio.to_thread(self.store.search, query, 20)
-        else:
-            facts = await asyncio.to_thread(self.store.list_facts)
+        facts = await asyncio.to_thread(self.store.list_facts)
         return web.json_response(
             {
                 "facts": [fact.public_payload() for fact in facts],
@@ -259,18 +264,3 @@ class PersonaDashboard:
         if not deleted:
             raise web.HTTPNotFound(text="Persona fact not found.")
         return web.json_response({"deleted": True})
-
-    async def font(self, request: web.Request) -> web.FileResponse:
-        return web.FileResponse(STATIC_DIR / "noto-sans-mono.woff2")
-
-    async def favicon(self, request: web.Request) -> web.FileResponse:
-        return web.FileResponse(STATIC_DIR / "favicon.png")
-
-    async def stylesheet(self, request: web.Request) -> web.FileResponse:
-        return web.FileResponse(STATIC_DIR / "persona.css")
-
-    async def javascript(self, request: web.Request) -> web.FileResponse:
-        return web.FileResponse(STATIC_DIR / "persona.js")
-
-    async def login_javascript(self, request: web.Request) -> web.FileResponse:
-        return web.FileResponse(STATIC_DIR / "login.js")

@@ -1,11 +1,44 @@
 import json
-import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from src.config import AUTONOMY_ANALYTICS_PATH, RESPONSE_ANALYTICS_PATH
+
+
+def _json_default(value):
+    if isinstance(value, datetime):
+        return value.isoformat()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _parse_timestamp(value) -> datetime:
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    return datetime.now(timezone.utc)
+
+
+class _JsonlStore:
+    def __init__(self, path: Optional[str | Path], default_path: str | Path):
+        self.path = Path(path or default_path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _append_record(self, record) -> None:
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(asdict(record), default=_json_default) + "\n")
+
+    def _iter_dicts(self):
+        if not self.path.exists():
+            return
+        with self.path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if line:
+                    yield json.loads(line)
 
 
 @dataclass
@@ -32,29 +65,15 @@ class ResponseAnalytics:
     cached_tokens: int = 0       # Subset of input_tokens served from Gemini prompt cache
 
 
-class ResponseAnalyticsStore:
+class ResponseAnalyticsStore(_JsonlStore):
     def __init__(self, path: Optional[str | Path] = None):
-        self.path = Path(path or RESPONSE_ANALYTICS_PATH)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(path, RESPONSE_ANALYTICS_PATH)
 
     def append(self, analytics: ResponseAnalytics) -> None:
-        records = self.load()
-        records.append(analytics)
-        records.sort(key=lambda record: record.message_id)
-        self._write_all(records)
+        self._append_record(analytics)
 
     def load(self, limit: Optional[int] = None) -> list[ResponseAnalytics]:
-        if not self.path.exists():
-            return []
-
-        records = []
-        with self.path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                records.append(self._from_dict(json.loads(line)))
-
+        records = [self._from_dict(data) for data in self._iter_dicts()]
         records.sort(key=lambda record: record.message_id)
         if limit is not None:
             return records[:limit]
@@ -65,63 +84,20 @@ class ResponseAnalyticsStore:
         return list(reversed(records[-limit:])) if limit is not None else list(reversed(records))
 
     def find_by_message_id(self, message_id: int) -> Optional[ResponseAnalytics]:
-        records = self.load()
-        left = 0
-        right = len(records) - 1
-
-        while left <= right:
-            middle = (left + right) // 2
-            candidate = records[middle]
-            if candidate.message_id == message_id:
-                return candidate
-            if candidate.message_id < message_id:
-                left = middle + 1
-            else:
-                right = middle - 1
-
+        target_id = int(message_id)
+        for data in self._iter_dicts():
+            if int(data["message_id"]) == target_id:
+                return self._from_dict(data)
         return None
-
-    def _write_all(self, records: list[ResponseAnalytics]) -> None:
-        with self.path.open("w", encoding="utf-8") as handle:
-            for record in records:
-                handle.write(json.dumps(self._to_dict(record), default=self._json_default) + "\n")
-
-    @staticmethod
-    def _to_dict(analytics: ResponseAnalytics) -> dict:
-        return {
-            "message_id": analytics.message_id,
-            "request_message_id": analytics.request_message_id,
-            "channel_id": analytics.channel_id,
-            "model": analytics.model,
-            "timestamp": analytics.timestamp.isoformat(),
-            "latency_ms": analytics.latency_ms,
-            "input_tokens": analytics.input_tokens,
-            "cached_tokens": analytics.cached_tokens,
-            "output_tokens": analytics.output_tokens,
-            "thought_tokens": analytics.thought_tokens,
-            "tool_tokens": analytics.tool_tokens,
-            "total_tokens": analytics.total_tokens,
-            "tool_steps": analytics.tool_steps,
-            "thought_signatures": analytics.thought_signatures,
-            "tool_results": analytics.tool_results,
-            "is_interim": analytics.is_interim,
-        }
 
     @staticmethod
     def _from_dict(data: dict) -> ResponseAnalytics:
-        timestamp = data.get("timestamp")
-        if isinstance(timestamp, str):
-            timestamp = timestamp.replace("Z", "+00:00")
-            timestamp = datetime.fromisoformat(timestamp)
-        elif timestamp is None:
-            timestamp = datetime.now(timezone.utc)
-
         return ResponseAnalytics(
             message_id=int(data["message_id"]),
             request_message_id=int(data["request_message_id"]),
             channel_id=int(data["channel_id"]),
             model=str(data["model"]),
-            timestamp=timestamp,
+            timestamp=_parse_timestamp(data.get("timestamp")),
             latency_ms=int(data.get("latency_ms", 0)),
             input_tokens=int(data.get("input_tokens", 0)),
             cached_tokens=int(data.get("cached_tokens", 0)),
@@ -134,12 +110,6 @@ class ResponseAnalyticsStore:
             tool_results=list(data.get("tool_results") or []),
             is_interim=bool(data.get("is_interim", False)),
         )
-
-    @staticmethod
-    def _json_default(value):
-        if isinstance(value, datetime):
-            return value.isoformat()
-        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
 @dataclass
@@ -160,27 +130,15 @@ class AutonomyDecisionRecord:
     reason: str = ""
 
 
-class AutonomyAnalyticsStore:
+class AutonomyAnalyticsStore(_JsonlStore):
     def __init__(self, path: Optional[str | Path] = None):
-        self.path = Path(path or AUTONOMY_ANALYTICS_PATH)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(path, AUTONOMY_ANALYTICS_PATH)
 
     def append(self, record: AutonomyDecisionRecord) -> None:
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(self._to_dict(record), default=self._json_default) + "\n")
+        self._append_record(record)
 
     def load(self) -> list[AutonomyDecisionRecord]:
-        if not self.path.exists():
-            return []
-
-        records = []
-        with self.path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                records.append(self._from_dict(json.loads(line)))
-        return records
+        return [self._from_dict(data) for data in self._iter_dicts()]
 
     def find_by_message_id(self, message_id: int) -> list[AutonomyDecisionRecord]:
         target_id = int(message_id)
@@ -192,34 +150,7 @@ class AutonomyAnalyticsStore:
         ]
 
     @staticmethod
-    def _to_dict(record: AutonomyDecisionRecord) -> dict:
-        return {
-            "message_id": record.message_id,
-            "channel_id": record.channel_id,
-            "kind": record.kind,
-            "model": record.model,
-            "timestamp": record.timestamp.isoformat(),
-            "respond": record.respond,
-            "confidence": record.confidence,
-            "threshold": record.threshold,
-            "acted": record.acted,
-            "outcome": record.outcome,
-            "target_message_id": record.target_message_id,
-            "target_probability": record.target_probability,
-            "message_target_probability": record.message_target_probability,
-            "reason": record.reason,
-        }
-
-    @staticmethod
     def _from_dict(data: dict) -> AutonomyDecisionRecord:
-        timestamp = data.get("timestamp")
-        if isinstance(timestamp, str):
-            timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            if timestamp.tzinfo is None:
-                timestamp = timestamp.replace(tzinfo=timezone.utc)
-        elif timestamp is None:
-            timestamp = datetime.now(timezone.utc)
-
         target_message_id = data.get("target_message_id")
         target_probability = data.get("target_probability")
         message_target_probability = data.get("message_target_probability")
@@ -229,7 +160,7 @@ class AutonomyAnalyticsStore:
             channel_id=int(data["channel_id"]),
             kind=str(data["kind"]),
             model=str(data.get("model") or ""),
-            timestamp=timestamp,
+            timestamp=_parse_timestamp(data.get("timestamp")),
             respond=bool(data["respond"]),
             confidence=float(data["confidence"]),
             threshold=float(data["threshold"]),
@@ -244,9 +175,3 @@ class AutonomyAnalyticsStore:
             ),
             reason=str(data.get("reason") or ""),
         )
-
-    @staticmethod
-    def _json_default(value):
-        if isinstance(value, datetime):
-            return value.isoformat()
-        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")

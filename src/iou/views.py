@@ -322,9 +322,6 @@ class IouProposalView(discord.ui.View):
                 self.proposal,
                 actor_id=interaction.user.id,
             )
-        except PermissionError as error:
-            await interaction.response.send_message(str(error), ephemeral=True)
-            return
         except IouError as error:
             self._disable_all()
             self.stop()
@@ -368,9 +365,6 @@ class IouProposalView(discord.ui.View):
                 self.proposal,
                 actor_id=interaction.user.id,
             )
-        except PermissionError as error:
-            await interaction.response.send_message(str(error), ephemeral=True)
-            return
         except IouError as error:
             self._disable_all()
             self.stop()

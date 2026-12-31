@@ -3,7 +3,6 @@ from pathlib import Path
 from src.short_term_memory import MemoryManager
 from src import vision
 from src.config import NATIVE_IMAGE_LIMIT, OLD_TOOL_RESULT_MAX_CHARS
-from src.affection import affection_check, get_users, get_affection
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -77,9 +76,6 @@ def loggable(value):
         return out
     if isinstance(value, list):
         return [loggable(item) for item in value]
-    if isinstance(value, str) and value.startswith("data:") and ";base64," in value[:100]:
-        mime_type = value[5:value.index(";")]
-        return _omitted(len(value) - value.index(",") - 1, mime_type)
     return value
 
 
@@ -266,21 +262,17 @@ async def build_prompt(
     context_images = [
         image for context_message in context for image in getattr(context_message, "images", [])
     ]
-    if vision.native_mode():
-        # Keep all non-detached images inline during a watermark cycle; older
-        # surviving images are marked inline_detached on watermark compaction
-        # so the prompt prefix stays cacheable.
-        if NATIVE_IMAGE_LIMIT > 0:
-            attach_ids = {
-                image.image_id
-                for image in context_images
-                if not getattr(image, "inline_detached", False)
-            }
-        else:
-            attach_ids = set()
+    # Keep all non-detached images inline during a watermark cycle; older
+    # surviving images are marked inline_detached on watermark compaction
+    # so the prompt prefix stays cacheable.
+    if NATIVE_IMAGE_LIMIT > 0:
+        attach_ids = {
+            image.image_id
+            for image in context_images
+            if not getattr(image, "inline_detached", False)
+        }
     else:
-        attach_ids = None
-        await vision.wait_for_descriptions(context_images)
+        attach_ids = set()
     chat_history = []
     for context_message in context:
         chat_history.extend(message_to_turn(context_message, attach_ids))
@@ -353,12 +345,11 @@ def message_to_turn(message, attach_ids=None):
     """Build a message's user turn, followed by nabemono's saved reply and tool steps for it.
 
     The user turn is always rebuilt from the message (timestamp, speaker, reply
-    context, image text), never taken from steps_dump, so every request shows it
-    the same way.
+    context, image markers), never taken from steps_dump, so every request shows
+    it the same way.
 
-    attach_ids is None in describe mode: each image becomes its Gemini
-    description. In native mode it holds the ids of the images to attach as
-    image blocks; any other image becomes a marker the inspect_image tool takes.
+    attach_ids holds the ids of images to attach as inline image blocks; any
+    other image becomes a text marker.
     """
     images = getattr(message, "images", [])
     files = getattr(message, "files", None) or []
@@ -369,11 +360,9 @@ def message_to_turn(message, attach_ids=None):
     text = f"{message_header(message)}: {clean_content(message)}"
     placeholders = []
     blocks = []
+    attach_set = attach_ids or ()
     for image in images:
-        if attach_ids is None:
-            placeholders.append(vision.image_placeholder(image))
-            continue
-        block = vision.image_block(image) if image.image_id in attach_ids else None
+        block = vision.image_block(image) if image.image_id in attach_set else None
         placeholders.append(vision.native_placeholder(image, attached=block is not None))
         if block is not None:
             blocks.append(block)

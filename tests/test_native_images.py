@@ -16,11 +16,8 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         vision._registry.clear()
-        self.native = patch.object(vision, "RESPONSE_IMAGE_MODE", "native")
-        self.native.start()
 
     async def asyncTearDown(self):
-        self.native.stop()
         vision._registry.clear()
         self.temp_dir.cleanup()
 
@@ -39,14 +36,14 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
             created_at=datetime(2026, 1, 1, tzinfo=timezone.utc), mentions=[], images=images,
         )
 
-    def test_register_skips_gemini_description_in_native_mode(self):
+    def test_register_assigns_id_and_tracks_image(self):
         image = self.image("unused")
-        with patch.object(vision, "_describe") as describe:
-            vision.register(image, channel_id=10)
+        vision.register(image, channel_id=10)
 
-        describe.assert_not_called()
-        self.assertIsNone(image.description_task)
+        self.assertRegex(image.image_id, r"^img\d+$")
         self.assertIs(image, vision.get_image(image.image_id))
+        vision.unregister(image)
+        self.assertIsNone(vision.get_image(image.image_id))
 
     def test_attached_image_becomes_image_block(self):
         turns = message_to_turn(self.message(1, [self.image("img1")]), attach_ids={"img1"})
@@ -82,11 +79,9 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
             patch.object(prompts, "NATIVE_IMAGE_LIMIT", 2),
             patch("src.prompts.load_system_prompt", return_value="static persona"),
             patch("src.prompts.load_affection", return_value="neutral"),
-            patch.object(vision, "wait_for_descriptions") as wait,
         ):
             _, turns = await build_prompt(context[-1], memory=memory)
 
-        wait.assert_not_called()
         attached = [block for turn in turns for block in turn["content"] if block["type"] == "image"]
         self.assertEqual(2, len(attached))
         self.assertIn("[img1: earlier image, not attached", turns[0]["content"][0]["text"])
@@ -103,11 +98,9 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
             patch.object(prompts, "NATIVE_IMAGE_LIMIT", 2),
             patch("src.prompts.load_system_prompt", return_value="static persona"),
             patch("src.prompts.load_affection", return_value="neutral"),
-            patch.object(vision, "wait_for_descriptions") as wait,
         ):
             _, turns = await build_prompt(context[-1], memory=memory)
 
-        wait.assert_not_called()
         attached = [block for turn in turns for block in turn["content"] if block["type"] == "image"]
         self.assertEqual(3, len(attached))
 
@@ -140,30 +133,6 @@ class NativeImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("[Dec 31, 4:00 PM] bushima: look", contents[0].parts[0].text)
 
 
-class DescribeModeUnchangedTests(unittest.TestCase):
-    def test_inspect_image_tool_is_offered(self):
-        with patch.object(vision, "RESPONSE_IMAGE_MODE", "describe"):
-            names = [decl.name for decl in _tool_declarations()]
-
-        self.assertIn("inspect_image", names)
-
-    def test_describe_mode_sends_description_text_only(self):
-        image = StoredImage(attachment_id=1, filename="a.png", content_type="image/png", size=1,
-                            cache_path="/tmp/unused-nabemono.png")
-        image.image_id, image.description = "img5", "a dog"
-        message = StoredMessage(id=1, attachments=[], author=SimpleNamespace(name="bushima"),
-                                channel=SimpleNamespace(id=10), content="hi", created_at=None,
-                                mentions=[], images=[image])
-
-        with patch.object(vision, "RESPONSE_IMAGE_MODE", "describe"):
-            contents = _history_to_contents(message_to_turn(message))
-
-        self.assertEqual(1, len(contents))
-        self.assertEqual(1, len(contents[0].parts))
-        self.assertEqual("bushima: hi\n[img5: a dog]", contents[0].parts[0].text)
-
-
-
 class LogRedactionTests(unittest.IsolatedAsyncioTestCase):
     def test_image_blocks_are_replaced_in_the_logged_copy(self):
         data = base64.b64encode(b"x" * 4096).decode()
@@ -177,13 +146,6 @@ class LogRedactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("<image/png image, 4 KB, omitted from log>", logged[0]["content"][1]["data"])
         self.assertEqual("[Dec 31, 4:00 PM] bushima: look", logged[0]["content"][0]["text"])
         self.assertEqual(data, history[0]["content"][1]["data"])  # the real history is untouched
-
-    def test_data_urls_are_replaced(self):
-        url = "data:image/jpeg;base64," + base64.b64encode(b"y" * 2048).decode()
-
-        logged = prompts.loggable({"type": "image_url", "image_url": {"url": url}})
-
-        self.assertEqual("<image/jpeg image, 2 KB, omitted from log>", logged["image_url"]["url"])
 
     def test_thought_signatures_are_redacted_in_the_logged_copy(self):
         sig1 = "A" * 120
@@ -214,7 +176,6 @@ class LogRedactionTests(unittest.IsolatedAsyncioTestCase):
             )
             memory = SimpleNamespace(get_messages=lambda *args: [message])
             with (
-                patch.object(vision, "RESPONSE_IMAGE_MODE", "native"),
                 patch("src.prompts.load_system_prompt", return_value="{affection} {time}"),
                 patch("src.prompts.load_affection", return_value="neutral"),
                 patch("builtins.print") as printer,

@@ -7,11 +7,11 @@ Reference documentation for agents and developers working on `nabemono`.
 | Area | Key Files | Purpose |
 | :--- | :--- | :--- |
 | Entrypoint & Bot | `main.py`, `src/bot.py`, `src/config.py` | Discord client, slash commands, event handlers, env configuration |
-| Turn & Response Loop | `src/turns.py`, `src/response.py`, `src/gemini.py` | Per-channel turn serialization, in-flight interruption checks, Gemini `generate_content` tool loop |
+| Turn & Response Loop | `src/turns.py`, `src/response.py`, `src/gemini.py` | Per-channel turn serialization, in-flight interruption checks, Gemini or OpenAI-compatible (oMLX) tool loop |
 | Prompts & Memory | `src/prompts.py`, `src/short_term_memory.py`, `prompts/` | Static system prompt, `<turn_context>` builder, watermarked short-term channel memory |
 | Autonomy | `src/autonomy.py`, `prompts/autonomy_*.txt` | Gemini Decisions API reply/join checks and timers |
 | Tools | `src/tool_registry.py`, `src/tools/` | Unified tool declarations, validation, committing vs read-only classification |
-| Vision & Attachments | `src/vision.py`, `src/attachments.py` | Native image caching/attachment, describe-mode fallback, text/PDF/DOCX extraction |
+| Vision & Attachments | `src/vision.py`, `src/attachments.py` | Native image caching/attachment, text/PDF/DOCX extraction |
 | Analytics | `src/analytics.py` | JSONL stores for `ResponseAnalytics` (including `cached_tokens`) and `AutonomyDecisionRecord` |
 | Integrations | `src/canvas/`, `src/iou/`, `src/persona/`, `src/reminders.py`, `src/message_index.py` | Canvas ICS feeds, IOU ledger/cards, Persona SQLite + web UI, reminders, message search index |
 

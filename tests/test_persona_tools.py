@@ -22,7 +22,7 @@ class PersonaToolTests(unittest.IsolatedAsyncioTestCase):
             match="alias",
         )
         with patch(
-            "src.persona.service.persona_store.search",
+            "src.persona.store.persona_store.search",
             Mock(return_value=[fact]),
         ):
             payload = json.loads(await persona_search(None, "favorite colour"))
@@ -35,7 +35,7 @@ class PersonaToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_returns_explicit_no_match(self):
         with patch(
-            "src.persona.service.persona_store.search",
+            "src.persona.store.persona_store.search",
             Mock(return_value=[]),
         ):
             payload = json.loads(await persona_search(None, "birthday"))

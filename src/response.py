@@ -10,15 +10,20 @@ import aiohttp
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from src import gemini, vision
+from src import gemini
 from src.config import (
     GEMINI_RESPONSE_MODEL,
     GEMINI_THINKING_LEVEL,
+    OPENAI_API_KEY,
+    OPENAI_BASE_URL,
+    OPENAI_RESPONSE_MODEL,
     RESPONSE_FALLBACK_MESSAGE,
     RESPONSE_MAX_TOOL_ROUNDS,
+    RESPONSE_PROVIDER,
     RESPONSE_TIMEOUT,
     RESPONSE_TOOL_LIMIT_MESSAGE,
 )
+from src.http_client import get_http_session
 from src.message_splitter import split_reply
 from src.prompts import build_prompt, message_to_turn
 from src.tool_registry import ToolValidationError
@@ -133,7 +138,6 @@ class _RegistrySetView(Set):
 
 
 # Live views derived from the unified tool registry (no stale import-time snapshots).
-NATIVE_MODE_EXCLUDED_TOOLS = _RegistrySetView(registry.native_excluded_names)
 # Side-effecting or externally visible tools: once one starts, the turn has
 # crossed the point of no return and can no longer be cancelled by an interrupt.
 COMMITTING_TOOLS = _RegistrySetView(registry.committing_names)
@@ -219,7 +223,7 @@ def _print_thought_summary(thoughts):
 
 def _tool_declarations(allowed=None):
     """Gemini FunctionDeclarations to offer. allowed, when given, limits them to those names."""
-    return registry.gemini_declarations(allowed=allowed, native_vision=vision.native_mode())
+    return registry.gemini_declarations(allowed=allowed)
 
 
 def _is_call_committing(tool_call):
@@ -471,8 +475,7 @@ def _parse_response(response, model_name) -> ModelTurn:
     )
 
 
-def _retry_delay(error, attempt):
-    headers = getattr(getattr(error, "response", None), "headers", None)
+def _retry_delay_from_headers(headers, attempt):
     retry_after = None
     if headers is not None:
         retry_after = headers.get("Retry-After") or headers.get("retry-after")
@@ -485,7 +488,334 @@ def _retry_delay(error, attempt):
     return max(0.0, min(float(RETRY_DEFAULT_SECONDS * attempt), RETRY_MAX_SECONDS))
 
 
-async def _request_completion(system_instruction, history, allowed_tools=None) -> ModelTurn:
+def _retry_delay(error, attempt):
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    return _retry_delay_from_headers(headers, attempt)
+
+
+def _openai_chat_completions_url() -> str:
+    base = OPENAI_BASE_URL.rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    return f"{base}/chat/completions"
+
+
+def _openai_user_parts(content) -> list[dict[str, Any]]:
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    parts: list[dict[str, Any]] = []
+    for block in content or []:
+        if not isinstance(block, dict):
+            continue
+        block_type = block.get("type")
+        if block_type == "text":
+            parts.append({"type": "text", "text": block.get("text", "")})
+        elif block_type == "image":
+            mime = block.get("mime_type", "image/png")
+            data = block.get("data", "")
+            parts.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{data}"},
+                }
+            )
+    return parts or [{"type": "text", "text": ""}]
+
+
+def _history_to_openai_messages(system_instruction, history) -> list[dict[str, Any]]:
+    """Convert stored steps to OpenAI Chat Completions messages."""
+    messages: list[dict[str, Any]] = []
+    if system_instruction:
+        messages.append({"role": "system", "content": system_instruction})
+
+    pending_user_parts: list[dict[str, Any]] = []
+    pending_tool_calls: list[dict[str, Any]] = []
+    pending_assistant_text: list[str] = []
+    # FIFO queue of tool_call IDs emitted by the most recent assistant tool_calls
+    # batch so following function_result steps without a call_id stay matched.
+    open_call_ids: list[str] = []
+    call_counter = 0
+
+    def next_call_id() -> str:
+        nonlocal call_counter
+        call_counter += 1
+        return f"call_{call_counter}"
+
+    def flush_user():
+        if not pending_user_parts:
+            return
+        if all(part.get("type") == "text" for part in pending_user_parts):
+            content: Any = "".join(part.get("text", "") for part in pending_user_parts)
+        else:
+            content = list(pending_user_parts)
+        messages.append({"role": "user", "content": content})
+        pending_user_parts.clear()
+
+    def flush_assistant():
+        if not pending_tool_calls and not pending_assistant_text:
+            return
+        text = "".join(pending_assistant_text)
+        msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": text if text or not pending_tool_calls else None,
+        }
+        if pending_tool_calls:
+            msg["tool_calls"] = list(pending_tool_calls)
+        messages.append(msg)
+        pending_tool_calls.clear()
+        pending_assistant_text.clear()
+
+    for step in history:
+        step_type = step.get("type")
+        if step_type == "user_input":
+            flush_assistant()
+            open_call_ids.clear()
+            new_parts = _openai_user_parts(step.get("content"))
+            if not pending_user_parts:
+                pending_user_parts.extend(new_parts)
+            elif (
+                pending_user_parts[-1].get("type") == "text"
+                and new_parts[0].get("type") == "text"
+            ):
+                pending_user_parts[-1] = {
+                    "type": "text",
+                    "text": f"{pending_user_parts[-1]['text']}\n{new_parts[0]['text']}",
+                }
+                pending_user_parts.extend(new_parts[1:])
+            elif new_parts[0].get("type") == "text":
+                pending_user_parts.append(
+                    {"type": "text", "text": f"\n{new_parts[0]['text']}"}
+                )
+                pending_user_parts.extend(new_parts[1:])
+            else:
+                pending_user_parts.append({"type": "text", "text": "\n"})
+                pending_user_parts.extend(new_parts)
+            continue
+
+        flush_user()
+
+        if step_type == "thought":
+            continue
+
+        if step_type == "function_call":
+            call_id = step.get("id") or next_call_id()
+            open_call_ids.append(call_id)
+            pending_tool_calls.append(
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": step.get("name") or "",
+                        "arguments": json.dumps(
+                            step.get("arguments") or {}, ensure_ascii=False
+                        ),
+                    },
+                }
+            )
+            continue
+
+        if step_type == "assistant_message":
+            if pending_tool_calls:
+                flush_assistant()
+            open_call_ids.clear()
+            pending_assistant_text.append(_content_text(step.get("content", "")))
+            flush_assistant()
+            continue
+
+        if step_type == "function_result":
+            flush_assistant()
+            call_id = step.get("call_id")
+            if call_id:
+                if call_id in open_call_ids:
+                    open_call_ids.remove(call_id)
+            elif open_call_ids:
+                call_id = open_call_ids.pop(0)
+            else:
+                call_id = next_call_id()
+            tool_msg: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": _function_result_text(step.get("result", "")),
+            }
+            if step.get("name"):
+                tool_msg["name"] = step["name"]
+            messages.append(tool_msg)
+
+    flush_user()
+    flush_assistant()
+    return messages
+
+
+def _parse_openai_response(data: Mapping[str, Any], model_name: str) -> ModelTurn:
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0], Mapping):
+        raise ResponseError("no choices in OpenAI response")
+    choice = choices[0]
+    message = choice.get("message")
+    if not isinstance(message, Mapping):
+        raise ResponseError("missing message in OpenAI response")
+
+    raw_content = message.get("content")
+    if isinstance(raw_content, str):
+        text = raw_content
+    elif isinstance(raw_content, list):
+        text = "".join(
+            block.get("text", "")
+            for block in raw_content
+            if isinstance(block, Mapping) and block.get("type") == "text"
+        )
+    else:
+        text = ""
+
+    thoughts: list[ThoughtPart] = []
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
+    if isinstance(reasoning, str) and reasoning.strip():
+        thoughts.append(ThoughtPart(text=reasoning.strip()))
+
+    tool_calls: list[ToolCall] = []
+    for raw_call in message.get("tool_calls") or []:
+        if not isinstance(raw_call, Mapping):
+            continue
+        func = raw_call.get("function") or {}
+        if not isinstance(func, Mapping):
+            continue
+        name = str(func.get("name") or "")
+        raw_args = func.get("arguments")
+        parse_error = None
+        if raw_args is None or raw_args == "":
+            arguments: dict[str, Any] = {}
+        elif isinstance(raw_args, Mapping):
+            arguments = dict(raw_args)
+        elif isinstance(raw_args, str):
+            try:
+                parsed = json.loads(raw_args)
+            except json.JSONDecodeError as error:
+                arguments = {}
+                parse_error = f"invalid JSON tool arguments: {error}"
+            else:
+                if isinstance(parsed, Mapping):
+                    arguments = dict(parsed)
+                else:
+                    arguments = {}
+                    parse_error = (
+                        f"tool arguments must be a JSON object, got {type(parsed).__name__}"
+                    )
+        else:
+            arguments = {}
+            parse_error = (
+                f"tool arguments must be a JSON object, got {type(raw_args).__name__}"
+            )
+        tool_calls.append(
+            ToolCall(
+                id=raw_call.get("id") or None,
+                name=name,
+                arguments=arguments,
+                parse_error=parse_error,
+            )
+        )
+
+    usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
+    prompt_details = (
+        usage.get("prompt_tokens_details")
+        if isinstance(usage.get("prompt_tokens_details"), Mapping)
+        else {}
+    )
+    completion_details = (
+        usage.get("completion_tokens_details")
+        if isinstance(usage.get("completion_tokens_details"), Mapping)
+        else {}
+    )
+    input_tokens = int(usage.get("prompt_tokens") or 0)
+    cached_tokens = int(prompt_details.get("cached_tokens") or 0)
+    output_tokens = int(usage.get("completion_tokens") or 0)
+    thought_tokens = int(completion_details.get("reasoning_tokens") or 0)
+    total_tokens = int(usage.get("total_tokens") or 0)
+    if total_tokens == 0:
+        total_tokens = input_tokens + output_tokens + thought_tokens
+
+    finish_reason = choice.get("finish_reason")
+    return ModelTurn(
+        text=text,
+        thoughts=thoughts,
+        tool_calls=tool_calls,
+        model=str(data.get("model") or model_name),
+        input_tokens=input_tokens,
+        cached_tokens=cached_tokens,
+        output_tokens=output_tokens,
+        thought_tokens=thought_tokens,
+        tool_tokens=0,
+        total_tokens=total_tokens,
+        finish_reason=str(finish_reason) if finish_reason is not None else None,
+    )
+
+
+async def _request_openai_completion(
+    system_instruction, history, allowed_tools=None
+) -> ModelTurn:
+    """Send one Chat Completions request to an OpenAI-compatible server (e.g. oMLX)."""
+    if not OPENAI_BASE_URL or not OPENAI_RESPONSE_MODEL:
+        raise ResponseError(
+            "OpenAI-compatible backend requires OPENAI_BASE_URL and OPENAI_RESPONSE_MODEL"
+        )
+    messages = _history_to_openai_messages(system_instruction, history)
+    tools = registry.openai_tools(allowed=allowed_tools)
+    payload: dict[str, Any] = {
+        "model": OPENAI_RESPONSE_MODEL,
+        "messages": messages,
+    }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
+
+    headers = {"Content-Type": "application/json"}
+    if OPENAI_API_KEY:
+        headers["Authorization"] = f"Bearer {OPENAI_API_KEY}"
+
+    url = _openai_chat_completions_url()
+    timeout = aiohttp.ClientTimeout(total=RESPONSE_TIMEOUT)
+    session = await get_http_session()
+
+    for attempt in range(1, MAX_RETRIES + 2):
+        try:
+            async with session.post(
+                url, headers=headers, json=payload, timeout=timeout
+            ) as resp:
+                if resp.status == 200:
+                    try:
+                        data = await resp.json()
+                    except Exception as error:
+                        raise ResponseError(
+                            f"invalid JSON from OpenAI endpoint: {error}"
+                        ) from error
+                    if not isinstance(data, Mapping):
+                        raise ResponseError("OpenAI endpoint returned non-object JSON")
+                    return _parse_openai_response(data, OPENAI_RESPONSE_MODEL)
+
+                body = (await resp.text()).strip()
+                if resp.status in RETRY_STATUSES and attempt <= MAX_RETRIES:
+                    delay = _retry_delay_from_headers(resp.headers, attempt)
+                    print(
+                        f"[RESPONSE RETRY]: OpenAI API {resp.status}, retrying in {delay:.0f}s"
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                detail = body[:400] if body else resp.reason
+                raise ResponseError(f"OpenAI API {resp.status}: {detail}")
+        except asyncio.TimeoutError as error:
+            raise ResponseError("TimeoutError: OpenAI request timed out") from error
+        except (aiohttp.ClientError, ConnectionError, OSError) as error:
+            if attempt <= MAX_RETRIES:
+                delay = _retry_delay(error, attempt)
+                print(f"[RESPONSE RETRY]: {type(error).__name__}, retrying in {delay:.0f}s")
+                await asyncio.sleep(delay)
+                continue
+            raise ResponseError(f"{type(error).__name__}: {error}") from error
+    raise ResponseError("OpenAI upstream still unavailable after retries")
+
+
+async def _request_gemini_completion(
+    system_instruction, history, allowed_tools=None
+) -> ModelTurn:
     """Send one generate_content request to Google AI Studio Gemini, retrying transient errors."""
     contents = _history_to_contents(history)
     try:
@@ -524,6 +854,19 @@ async def _request_completion(system_instruction, history, allowed_tools=None) -
     raise ResponseError("Gemini upstream still unavailable after retries")
 
 
+async def _request_completion(system_instruction, history, allowed_tools=None) -> ModelTurn:
+    """Route a completion request to the configured response provider."""
+    if RESPONSE_PROVIDER == "openai":
+        return await _request_openai_completion(
+            system_instruction, history, allowed_tools=allowed_tools
+        )
+    if RESPONSE_PROVIDER == "gemini":
+        return await _request_gemini_completion(
+            system_instruction, history, allowed_tools=allowed_tools
+        )
+    raise ResponseError(f"invalid RESPONSE_PROVIDER: {RESPONSE_PROVIDER!r}")
+
+
 def _autonomy_kind(autonomous):
     """None for an ordinary reply, else "reply" or "join" (True means "join")."""
     if not autonomous:
@@ -557,8 +900,13 @@ async def get_response(
     so; all tools stay available), or "join" (or True) when it joins a
     conversation uninvited (the prompt says so, and only AUTONOMY_ALLOWED_TOOLS
     are offered or allowed to run)."""
+    initial_model = (
+        OPENAI_RESPONSE_MODEL
+        if RESPONSE_PROVIDER == "openai"
+        else GEMINI_RESPONSE_MODEL
+    )
     analytics = {
-        "model": GEMINI_RESPONSE_MODEL,
+        "model": initial_model,
         "input_tokens": 0,
         "cached_tokens": 0,
         "output_tokens": 0,
@@ -650,7 +998,7 @@ async def _run_turn(
         message, affection, memory, **prompt_kwargs
     )
     history = list(prompt_history)
-    print(f"[MODEL]: {GEMINI_RESPONSE_MODEL}")
+    print(f"[MODEL]: {analytics['model']}")
 
     # ------- CALL LLM -------
     all_new_steps = []

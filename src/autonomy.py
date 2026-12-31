@@ -107,10 +107,7 @@ def build_transcript(messages, bot_name=BOT_NAME, replying_to_bot=frozenset()):
     for message in messages:
         text = " ".join((message.content or "").split())
         for image in getattr(message, "images", []):
-            text += " " + (
-                vision.native_placeholder(image, attached=False) if vision.native_mode()
-                else vision.image_placeholder(image)
-            )
+            text += " " + vision.native_placeholder(image, attached=False)
         marker = f" (replying to {bot_name})" if message.id in replying_to_bot else ""
         lines.append(f"[{message.id}] {message.author.name}{marker}: {text.strip()}")
         for step in getattr(message, "steps_dump", None) or []:

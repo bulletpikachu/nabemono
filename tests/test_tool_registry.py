@@ -24,9 +24,8 @@ class ToolRegistryUnitTests(unittest.IsolatedAsyncioTestCase):
             return f"echo:{text}"
 
         @reg.tool(
-            description="Describe image",
+            description="Search stuff",
             autonomy_allowed=True,
-            exclude_in_native_vision=True,
         )
         async def look(original_message):
             return "seen"
@@ -36,29 +35,18 @@ class ToolRegistryUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reg.is_committing("echo"))
         self.assertFalse(reg.is_committing("look"))
         self.assertEqual(frozenset({"look"}), reg.default_autonomy_allowed_names())
-        self.assertEqual(frozenset({"look"}), reg.native_excluded_names())
-
-        all_defs = reg.definitions()
-        self.assertEqual(["echo", "look"], [d["function"]["name"] for d in all_defs])
-        self.assertEqual("function", all_defs[0]["type"])
-        self.assertEqual(["text"], all_defs[0]["function"]["parameters"]["required"])
-
-        native_defs = reg.definitions(native_vision=True)
-        self.assertEqual(["echo"], [d["function"]["name"] for d in native_defs])
-
-        limited_defs = reg.definitions(allowed={"look"})
-        self.assertEqual(["look"], [d["function"]["name"] for d in limited_defs])
 
         all_decls = reg.gemini_declarations()
         self.assertEqual(["echo", "look"], [d.name for d in all_decls])
         self.assertEqual(["text"], all_decls[0].parameters_json_schema["required"])
         self.assertEqual("echo", reg.get("echo").to_gemini_declaration().name)
 
-        native_decls = reg.gemini_declarations(native_vision=True)
-        self.assertEqual(["echo"], [d.name for d in native_decls])
-
         limited_decls = reg.gemini_declarations(allowed={"look"})
         self.assertEqual(["look"], [d.name for d in limited_decls])
+
+        openai_defs = reg.openai_tools()
+        self.assertEqual(["echo", "look"], [d["function"]["name"] for d in openai_defs])
+        self.assertEqual(["look"], [d["function"]["name"] for d in reg.openai_tools(allowed={"look"})])
 
         result = await reg.execute(
             None, SimpleNamespace(name="echo", arguments={"text": "hi"})
@@ -166,7 +154,6 @@ class BuiltinToolRegistrationTests(unittest.TestCase):
             "web_search",
             "visit_page",
             "persona_search",
-            "inspect_image",
             "calculate",
             "iou_balance",
             "iou_history",
@@ -183,10 +170,6 @@ class BuiltinToolRegistrationTests(unittest.TestCase):
         self.assertTrue(registry.is_committing("reminders", {"action": "create"}))
         self.assertFalse(registry.is_committing("interim_message", {"message": "hi"}))
 
-        self.assertEqual(
-            frozenset({"inspect_image"}),
-            response.NATIVE_MODE_EXCLUDED_TOOLS,
-        )
         expected_autonomy = frozenset(
             {
                 "web_search",
@@ -195,7 +178,6 @@ class BuiltinToolRegistrationTests(unittest.TestCase):
                 "read_channel_history",
                 "search_discord",
                 "get_discord_context",
-                "inspect_image",
                 "read_attachment",
                 "calculate",
             }
@@ -207,7 +189,6 @@ class BuiltinToolRegistrationTests(unittest.TestCase):
         # Verify dynamic view reflects live registry without re-importing response.py
         self.assertIsInstance(response.COMMITTING_TOOLS, response._RegistrySetView)
         self.assertIsInstance(response.AUTONOMY_ALLOWED_TOOLS, response._RegistrySetView)
-        self.assertIsInstance(response.NATIVE_MODE_EXCLUDED_TOOLS, response._RegistrySetView)
 
 
 if __name__ == "__main__":

@@ -139,7 +139,6 @@ class ToolSpec:
     committing: bool = False
     committing_check: CommittingCheck | None = None
     autonomy_allowed: bool = False
-    exclude_in_native_vision: bool = False
 
     def is_committing_call(self, arguments: dict[str, Any] | None = None) -> bool:
         if self.committing_check is not None:
@@ -194,7 +193,6 @@ class ToolRegistry:
             committing=bool(spec.committing),
             committing_check=spec.committing_check,
             autonomy_allowed=bool(spec.autonomy_allowed),
-            exclude_in_native_vision=bool(spec.exclude_in_native_vision),
         )
         self._specs[name] = normalized
         self.handlers[name] = normalized.handler
@@ -209,7 +207,6 @@ class ToolRegistry:
         committing: bool = False,
         committing_check: CommittingCheck | None = None,
         autonomy_allowed: bool = False,
-        exclude_in_native_vision: bool = False,
     ) -> Callable[[ToolHandler], ToolHandler]:
         """Decorator that registers an async tool function alongside its schema and flags."""
 
@@ -223,7 +220,6 @@ class ToolRegistry:
                     committing=committing,
                     committing_check=committing_check,
                     autonomy_allowed=autonomy_allowed,
-                    exclude_in_native_vision=exclude_in_native_vision,
                 )
             )
             return func
@@ -233,38 +229,29 @@ class ToolRegistry:
     def get(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)
 
-    def all(self) -> list[ToolSpec]:
-        return list(self._specs.values())
-
     def names(self) -> list[str]:
         return list(self._specs.keys())
 
-    def definitions(
+    def openai_tools(
         self,
         allowed: Collection[str] | None = None,
-        *,
-        native_vision: bool = False,
     ) -> list[dict[str, Any]]:
         allowed_set = set(allowed) if allowed is not None else None
         return [
             spec.to_openai_schema()
             for spec in self._specs.values()
-            if not (native_vision and spec.exclude_in_native_vision)
-            and (allowed_set is None or spec.name in allowed_set)
+            if allowed_set is None or spec.name in allowed_set
         ]
 
     def gemini_declarations(
         self,
         allowed: Collection[str] | None = None,
-        *,
-        native_vision: bool = False,
     ) -> list[Any]:
         allowed_set = set(allowed) if allowed is not None else None
         return [
             spec.to_gemini_declaration()
             for spec in self._specs.values()
-            if not (native_vision and spec.exclude_in_native_vision)
-            and (allowed_set is None or spec.name in allowed_set)
+            if allowed_set is None or spec.name in allowed_set
         ]
 
     def committing_names(self) -> frozenset[str]:
@@ -289,13 +276,6 @@ class ToolRegistry:
     def default_autonomy_allowed_names(self) -> frozenset[str]:
         return frozenset(
             spec.name for spec in self._specs.values() if spec.autonomy_allowed
-        )
-
-    def native_excluded_names(self) -> frozenset[str]:
-        return frozenset(
-            spec.name
-            for spec in self._specs.values()
-            if spec.exclude_in_native_vision
         )
 
     async def execute(self, original_message: Any, tool_call: Any) -> str:

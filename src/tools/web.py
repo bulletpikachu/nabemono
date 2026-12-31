@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 from html.parser import HTMLParser
-from urllib.parse import urlparse
 
 import aiohttp
 
@@ -244,13 +243,6 @@ def format_page_contents(
         summary["truncated"] = True
         summary["next_start_char"] = end
     return summary
-
-
-def _normalize_url(url: str) -> str:
-    parsed = urlparse((url or "").strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("url must be an http or https address")
-    return parsed.geturl()
 
 
 def _page_text_from_body(body: str, content_type: str) -> tuple[str, str]:

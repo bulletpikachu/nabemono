@@ -17,6 +17,12 @@ GEMINI_RESPONSE_MODEL = (
 ).strip()
 # Optional ThinkingLevel (e.g. minimal, low, medium, high, xhigh). Empty uses the model's default.
 GEMINI_THINKING_LEVEL = (os.getenv("GEMINI_THINKING_LEVEL") or "").strip().upper()
+# Response provider: "gemini" (default) or "openai" (OpenAI-compatible endpoint such as oMLX).
+RESPONSE_PROVIDER = (os.getenv("RESPONSE_PROVIDER") or "gemini").strip().lower()
+# OpenAI-compatible endpoint settings (used when RESPONSE_PROVIDER=openai).
+OPENAI_BASE_URL = (os.getenv("OPENAI_BASE_URL") or "").strip().rstrip("/")
+OPENAI_API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip() or None
+OPENAI_RESPONSE_MODEL = (os.getenv("OPENAI_RESPONSE_MODEL") or "").strip()
 RESPONSE_TIMEOUT = float(os.getenv("RESPONSE_TIMEOUT", "120"))
 # Gemini decision model: powers autonomy (join/reply checks), turn interruption,
 # and affection scoring via the Decisions API.
@@ -90,20 +96,13 @@ RESPONSE_FALLBACK_MESSAGE = (
     os.getenv("RESPONSE_FALLBACK_MESSAGE")
     or "ugh my brain just glitched.. try again in a bit?"
 )
-# Gemini model for image descriptions (used in describe mode).
-GEMINI_VISION_MODEL = (os.getenv("GEMINI_VISION_MODEL") or "gemini-3.5-flash-lite").strip()
-# How the response model gets images: "native" attaches the image itself directly
-# to Gemini; "describe" sends Gemini's text description in each image's place.
-# Native mode also drops the inspect_image tool.
-RESPONSE_IMAGE_MODE = (os.getenv("RESPONSE_IMAGE_MODE") or "native").strip().lower()
-# Native mode trims attached images down to this many on watermark compaction
-# (and triggers early compaction if total attached image bytes exceed the cap).
+# Native image attachment limits: watermark compaction detaches older images
+# beyond NATIVE_IMAGE_LIMIT (or early if total attached bytes exceed the cap).
 NATIVE_IMAGE_LIMIT = int(os.getenv("NATIVE_IMAGE_LIMIT", "4"))
 NATIVE_IMAGE_MAX_BYTES = int(os.getenv("NATIVE_IMAGE_MAX_BYTES", str(5 * 1024 * 1024)))
 NATIVE_IMAGE_TOTAL_MAX_BYTES = int(
     os.getenv("NATIVE_IMAGE_TOTAL_MAX_BYTES", str(18 * 1024 * 1024))
 )
-VISION_DESCRIPTION_TIMEOUT = float(os.getenv("VISION_DESCRIPTION_TIMEOUT", "20"))
 
 AFFECTION_PATH = os.getenv("AFFECTION_PATH", "affection.csv")
 

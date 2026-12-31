@@ -29,7 +29,7 @@ from src.turns import TurnCoordinator
 from src.affection import affection_check, get_affection, set_affection, update_affection, affection_ranking
 from src.analytics import AutonomyAnalyticsStore, ResponseAnalytics, ResponseAnalyticsStore
 from src.web import WebServer
-from src.persona.service import persona_store
+from src.persona.store import persona_store
 from src.reminders import reminder_scheduler
 from src.canvas.commands import register_canvas_commands
 from src.canvas.scheduler import canvas_scheduler
@@ -81,7 +81,6 @@ register_iou_commands(client)
 response_memory = MemoryManager(
     max_messages=max(RESPONSE_HISTORY_HIGH_WATERMARK, RESPONSE_HISTORY_MESSAGES),
     low_watermark=RESPONSE_HISTORY_MESSAGES,
-    describe_images=True,
     old_tool_result_max_chars=OLD_TOOL_RESULT_MAX_CHARS,
     native_image_limit=NATIVE_IMAGE_LIMIT,
     native_image_total_max_bytes=NATIVE_IMAGE_TOTAL_MAX_BYTES,

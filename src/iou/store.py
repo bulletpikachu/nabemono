@@ -82,8 +82,6 @@ class IouStore:
                         ON iou_transactions(payer_id, recipient_id, currency);
                     CREATE INDEX IF NOT EXISTS idx_iou_recipient_payer_currency
                         ON iou_transactions(recipient_id, payer_id, currency);
-                    CREATE INDEX IF NOT EXISTS idx_iou_created_at
-                        ON iou_transactions(created_at DESC, id DESC);
                     """
                 )
             self._initialized = True
@@ -107,25 +105,6 @@ class IouStore:
             voided_by=int(row["voided_by"]) if row["voided_by"] is not None else None,
             void_reason=row["void_reason"],
         )
-
-    def upsert_user_label(self, user_id: int, label: str) -> None:
-        cleaned = " ".join(str(label or "").strip().split())
-        if not cleaned:
-            return
-        self._ensure_db()
-        now_iso = _to_iso(_utcnow())
-        with self._write_lock:
-            with closing(self._connect()) as connection, connection:
-                connection.execute(
-                    """
-                    INSERT INTO iou_users (user_id, label, updated_at)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(user_id) DO UPDATE SET
-                        label = excluded.label,
-                        updated_at = excluded.updated_at
-                    """,
-                    (int(user_id), cleaned[:100], now_iso),
-                )
 
     def upsert_user_labels(self, labels: dict[int, str] | None) -> None:
         if not labels:

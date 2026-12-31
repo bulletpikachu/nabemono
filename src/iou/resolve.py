@@ -176,10 +176,11 @@ def resolve_discord_user(
                 guild_matches[int(uid)] = member
     if len(guild_matches) == 1:
         uid, member = next(iter(guild_matches.items()))
-        is_bot = bool(getattr(member, "bot", False))
-        if reject_bot and is_bot:
-            raise IouError("you can't record an IOU with a bot")
-        return ResolvedUser(user_id=uid, label=display_label(member), is_bot=is_bot)
+        return ResolvedUser(
+            user_id=uid,
+            label=display_label(member),
+            is_bot=bool(getattr(member, "bot", False)),
+        )
     if len(guild_matches) > 1:
         raise IouError(
             f"multiple users match {cleaned!r}; please @-mention them directly"

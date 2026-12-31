@@ -636,9 +636,8 @@ class SendFileToolTests(unittest.IsolatedAsyncioTestCase):
 
 class ReadAttachmentToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_reads_text_pdf_docx_and_enforces_channel_isolation(self):
-        import io
-        import zipfile
         from src import attachments as attachment_registry
+        from src.tools.files import build_docx_file
 
         # Text attachment
         text_file = attachment_registry.StoredFile(
@@ -651,21 +650,13 @@ class ReadAttachmentToolTests(unittest.IsolatedAsyncioTestCase):
         attachment_registry.register(text_file, channel_id=10)
         self.addCleanup(attachment_registry.unregister, text_file)
 
-        # Minimal DOCX zip (works even without python-docx installed)
-        docx_buf = io.BytesIO()
-        with zipfile.ZipFile(docx_buf, "w") as zf:
-            zf.writestr(
-                "word/document.xml",
-                '<?xml version="1.0"?>'
-                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-                "<w:body><w:p><w:r><w:t>Hello from docx</w:t></w:r></w:p></w:body></w:document>",
-            )
+        docx_bytes = build_docx_file("Hello from docx")
         docx_file = attachment_registry.StoredFile(
             attachment_id=2,
             filename="report.docx",
             content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            size=len(docx_buf.getvalue()),
-            data=docx_buf.getvalue(),
+            size=len(docx_bytes),
+            data=docx_bytes,
         )
         attachment_registry.register(docx_file, channel_id=10)
         self.addCleanup(attachment_registry.unregister, docx_file)

@@ -36,10 +36,6 @@ class FeedCipher:
     def __init__(self, key: str | bytes | None = None) -> None:
         self._key = key.encode("ascii") if isinstance(key, str) and key else key
 
-    @property
-    def configured(self) -> bool:
-        return bool(self._key)
-
     def _fernet(self) -> Fernet:
         if not self._key:
             raise CanvasError(
@@ -264,16 +260,6 @@ class CanvasStore:
                 (user_id,),
             ).fetchone()
         return self._connection_from_row(row) if row else None
-
-    def get_timezone(self, user_id: int) -> str | None:
-        """Return the user's configured Canvas timezone without decrypting the feed URL."""
-        self._ensure_db()
-        with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT timezone FROM canvas_connections WHERE user_id = ?",
-                (user_id,),
-            ).fetchone()
-        return str(row["timezone"]) if row and row["timezone"] else None
 
     def due(self, now: datetime | None = None) -> list[CanvasConnection]:
         self._ensure_db()

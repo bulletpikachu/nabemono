@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from src import gemini
+from src import gemini, response
 from src.response import (
     ModelTurn,
     ResponseError,
@@ -635,7 +635,6 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
             patch.object(gemini, "response_client", return_value=client),
             patch("src.response.GEMINI_RESPONSE_MODEL", "gemini-3.5-flash-lite"),
             patch("src.response.GEMINI_THINKING_LEVEL", ""),
-            patch("src.vision.RESPONSE_IMAGE_MODE", "describe"),
             patch("builtins.print"),
         ):
             turn = await _request_completion(
@@ -652,7 +651,7 @@ class GeminiRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(kwargs["config"].thinking_config.thinking_level)
         self.assertEqual(types.FunctionCallingConfigMode.AUTO, kwargs["config"].tool_config.function_calling_config.mode)
         decl_names = [d.name for d in kwargs["config"].tools[0].function_declarations]
-        self.assertIn("inspect_image", decl_names)
+        self.assertNotIn("inspect_image", decl_names)
         self.assertIn("web_search", decl_names)
         self.assertEqual("user", kwargs["contents"][0].role)
         self.assertEqual("bushima: hi\n[img1: a cat]", kwargs["contents"][0].parts[0].text)
@@ -991,6 +990,210 @@ class HistoryConversionTests(unittest.TestCase):
         self.assertIsNotNone(contents[1].parts[0].function_response)
         self.assertEqual("user", contents[2].role)
         self.assertEqual("alice: thanks", contents[2].parts[0].text)
+
+
+class _FakeHttpResponse:
+    def __init__(self, status=200, json_data=None, text_body="", headers=None, reason="OK"):
+        self.status = status
+        self._json_data = json_data
+        self._text_body = text_body
+        self.headers = headers or {}
+        self.reason = reason
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def json(self):
+        return self._json_data
+
+    async def text(self):
+        return self._text_body
+
+
+class OpenAIBackendTests(unittest.IsolatedAsyncioTestCase):
+    def test_history_to_openai_messages_merges_text_images_and_synthesizes_call_ids(self):
+        img_b64 = base64.b64encode(b"png-bytes").decode("ascii")
+        history = [
+            {"type": "user_input", "content": [{"type": "text", "text": "alice: hi"}]},
+            {"type": "user_input", "content": [{"type": "text", "text": "bob: yo"}]},
+            {"type": "thought", "summary": [{"type": "text", "text": "internal"}], "signature": "AAAA"},
+            # Gemini-style function_call/result without explicit IDs
+            {"type": "function_call", "name": "web_search", "arguments": {"query": "omlx"}},
+            {"type": "function_result", "name": "web_search", "result": [{"type": "text", "text": '{"ok": true}'}]},
+            {"type": "assistant_message", "content": [{"type": "text", "text": "found it"}]},
+            {
+                "type": "user_input",
+                "content": [
+                    {"type": "text", "text": "alice: look"},
+                    {"type": "image", "data": img_b64, "mime_type": "image/png"},
+                ],
+            },
+        ]
+
+        messages = response._history_to_openai_messages("be nabemono", history)
+
+        self.assertEqual({"role": "system", "content": "be nabemono"}, messages[0])
+        self.assertEqual({"role": "user", "content": "alice: hi\nbob: yo"}, messages[1])
+        self.assertEqual("assistant", messages[2]["role"])
+        self.assertIsNone(messages[2]["content"])
+        call_id = messages[2]["tool_calls"][0]["id"]
+        self.assertEqual("web_search", messages[2]["tool_calls"][0]["function"]["name"])
+        self.assertEqual('{"query": "omlx"}', messages[2]["tool_calls"][0]["function"]["arguments"])
+        self.assertEqual(
+            {"role": "tool", "tool_call_id": call_id, "name": "web_search", "content": '{"ok": true}'},
+            messages[3],
+        )
+        self.assertEqual({"role": "assistant", "content": "found it"}, messages[4])
+        self.assertEqual("user", messages[5]["role"])
+        self.assertEqual(
+            [
+                {"type": "text", "text": "alice: look"},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+            ],
+            messages[5]["content"],
+        )
+
+    def test_parse_openai_response_extracts_reasoning_tool_calls_and_cached_usage(self):
+        payload = {
+            "model": "qwen3-vl-omlx",
+            "choices": [
+                {
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_content": "Let me look that up.",
+                        "tool_calls": [
+                            {
+                                "id": "call_abc",
+                                "type": "function",
+                                "function": {"name": "web_search", "arguments": '{"query": "mlx"}'},
+                            },
+                            {
+                                "id": "call_bad",
+                                "type": "function",
+                                "function": {"name": "web_search", "arguments": "{not-json"},
+                            },
+                        ],
+                    },
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 120,
+                "prompt_tokens_details": {"cached_tokens": 80},
+                "completion_tokens": 30,
+                "completion_tokens_details": {"reasoning_tokens": 12},
+                "total_tokens": 150,
+            },
+        }
+
+        turn = response._parse_openai_response(payload, "fallback-model")
+
+        self.assertEqual("qwen3-vl-omlx", turn.model)
+        self.assertEqual("tool_calls", turn.finish_reason)
+        self.assertEqual(["Let me look that up."], [t.text for t in turn.thoughts])
+        self.assertEqual(2, len(turn.tool_calls))
+        self.assertEqual({"query": "mlx"}, turn.tool_calls[0].arguments)
+        self.assertIsNone(turn.tool_calls[0].parse_error)
+        self.assertIsNotNone(turn.tool_calls[1].parse_error)
+        self.assertEqual(120, turn.input_tokens)
+        self.assertEqual(80, turn.cached_tokens)
+        self.assertEqual(30, turn.output_tokens)
+        self.assertEqual(12, turn.thought_tokens)
+        self.assertEqual(150, turn.total_tokens)
+
+    async def test_request_openai_completion_sends_payload_and_retries_503(self):
+        calls = []
+
+        def fake_post(url, *, headers, json, timeout):
+            calls.append((url, headers, json))
+            if len(calls) == 1:
+                return _FakeHttpResponse(status=503, text_body="loading model", headers={"Retry-After": "0"})
+            return _FakeHttpResponse(
+                status=200,
+                json_data={
+                    "model": "qwen-omlx",
+                    "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "hey"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+                },
+            )
+
+        fake_session = SimpleNamespace(post=fake_post)
+        with (
+            patch.object(response, "RESPONSE_PROVIDER", "openai"),
+            patch.object(response, "OPENAI_BASE_URL", "http://localhost:8000/v1"),
+            patch.object(response, "OPENAI_API_KEY", None),
+            patch.object(response, "OPENAI_RESPONSE_MODEL", "qwen-omlx"),
+            patch.object(response, "get_http_session", new=AsyncMock(return_value=fake_session)),
+            patch("src.response.asyncio.sleep", new=AsyncMock()),
+            patch("builtins.print"),
+        ):
+            turn = await _request_completion(
+                "be nabemono",
+                [{"type": "user_input", "content": [{"type": "text", "text": "hi"}]}],
+                allowed_tools={"web_search"},
+            )
+
+        self.assertEqual("hey", turn.text)
+        self.assertEqual("qwen-omlx", turn.model)
+        self.assertEqual(2, len(calls))
+        url, headers, body = calls[0]
+        self.assertEqual("http://localhost:8000/v1/chat/completions", url)
+        self.assertNotIn("Authorization", headers)
+        self.assertEqual("qwen-omlx", body["model"])
+        self.assertEqual(["web_search"], [t["function"]["name"] for t in body["tools"]])
+
+    async def test_openai_provider_runs_tool_loop_without_calling_gemini(self):
+        client, generate = fake_gemini_client()
+        tool_round = ModelTurn(
+            model="omlx-local",
+            tool_calls=[ToolCall(id="c1", name="web_search", arguments={"query": "x"})],
+            input_tokens=10,
+            output_tokens=5,
+            total_tokens=15,
+        )
+        final_round = ModelTurn(
+            text="done via omlx",
+            model="omlx-local",
+            input_tokens=15,
+            output_tokens=5,
+            total_tokens=20,
+        )
+        openai_mock = AsyncMock(side_effect=[tool_round, final_round])
+        message = SimpleNamespace(
+            id=1,
+            attachments=[],
+            author=SimpleNamespace(id=1, name="bushima"),
+            channel=SimpleNamespace(id=10),
+            content="hi",
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            mentions=[],
+        )
+
+        with (
+            patch.object(gemini, "response_client", return_value=client),
+            patch.object(response, "RESPONSE_PROVIDER", "openai"),
+            patch.object(response, "OPENAI_BASE_URL", "http://localhost:8000/v1"),
+            patch.object(response, "OPENAI_RESPONSE_MODEL", "omlx-local"),
+            patch.object(response, "_request_openai_completion", new=openai_mock),
+            patch("src.response.build_prompt", new=AsyncMock(return_value=PROMPT)),
+            patch("src.response.execute_tool_call", new=AsyncMock(return_value='{"ok": true}')),
+            patch("builtins.print"),
+        ):
+            reply, analytics = await get_response(message)
+
+        self.assertEqual(["done via omlx"], reply)
+        self.assertEqual("omlx-local", analytics["model"])
+        generate.assert_not_awaited()
+        self.assertEqual(2, openai_mock.await_count)
+
+    async def test_invalid_response_provider_raises(self):
+        with patch.object(response, "RESPONSE_PROVIDER", "unknown"):
+            with self.assertRaisesRegex(ResponseError, "invalid RESPONSE_PROVIDER"):
+                await _request_completion("sys", [])
 
 
 if __name__ == "__main__":

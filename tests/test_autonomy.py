@@ -475,8 +475,7 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
             ]),
             msg(2, "bob", "cool"),
         ]
-        with patch.object(vision, "RESPONSE_IMAGE_MODE", "describe"):
-            transcript = build_transcript(messages)
+        transcript = build_transcript(messages)
 
         self.assertEqual(
             "[1] alice: hey nabemono what's up\n[reply] nabemono: not much\n[2] bob: cool", transcript)
@@ -510,8 +509,7 @@ class DecisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("handled by a separate check", join_prompt)
 
     def test_transcript_marks_discord_replies_to_nabemono(self):
-        with patch.object(vision, "RESPONSE_IMAGE_MODE", "describe"):
-            transcript = build_transcript([msg(3, "bob", "yeah?")], replying_to_bot={3})
+        transcript = build_transcript([msg(3, "bob", "yeah?")], replying_to_bot={3})
 
         self.assertEqual("[3] bob (replying to nabemono): yeah?", transcript)
 

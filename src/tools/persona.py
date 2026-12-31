@@ -25,7 +25,7 @@ from src.tool_registry import tool
 )
 async def persona_search(original_message, query: str) -> str:
     print("[TOOL] persona_search")
-    from src.persona.service import persona_store
+    from src.persona.store import persona_store
 
     matches = await asyncio.to_thread(persona_store.search, query)
     return json.dumps(

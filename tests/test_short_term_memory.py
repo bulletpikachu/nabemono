@@ -135,25 +135,6 @@ class ShortTermMemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([101], [message.id for message in messages])
             self.assertTrue(Path(messages[0].images[0].cache_path).exists())
 
-    async def test_pop_removes_cached_image_files(self):
-        with TemporaryDirectory() as cache_dir:
-            memory = MemoryManager(max_messages=10, image_cache_dir=cache_dir)
-            discord_message = self.make_discord_message(
-                attachments=[FakeAttachment(filename="pop.png")]
-            )
-
-            await memory.add_message(discord_message)
-            cache_path = Path(
-                memory.get_messages(discord_message.channel.id)[0]
-                .images[0]
-                .cache_path
-            )
-
-            popped = memory.pop(discord_message.channel.id)
-
-            self.assertEqual(discord_message.id, popped.id)
-            self.assertFalse(cache_path.exists())
-
     async def test_clear_removes_cached_image_files(self):
         with TemporaryDirectory() as cache_dir:
             memory = MemoryManager(max_messages=10, image_cache_dir=cache_dir)
@@ -188,39 +169,25 @@ class ShortTermMemoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([], stored_message.images)
             self.assertEqual([], list(Path(cache_dir).iterdir()))
 
-    async def test_dump_steps_accepts_dicts_and_model_dump_objects(self):
+    async def test_dump_steps_stores_step_dicts(self):
         memory = MemoryManager(max_messages=10)
         discord_message = self.make_discord_message()
         await memory.add_message(discord_message)
 
-        step_obj = SimpleNamespace()
-        step_obj.model_dump = lambda: {"type": "function_call", "name": "reminder"}
-
-        memory.dump_steps(
-            discord_message,
-            [
-                {"type": "user_input", "content": [{"type": "text", "text": "hi"}]},
-                step_obj,
-                {
-                    "type": "function_result",
-                    "name": "reminder",
-                    "call_id": "call_1",
-                    "result": [{"type": "text", "text": "ok"}],
-                },
-            ],
-        )
+        steps = [
+            {"type": "user_input", "content": [{"type": "text", "text": "hi"}]},
+            {"type": "function_call", "name": "reminder"},
+            {
+                "type": "function_result",
+                "name": "reminder",
+                "call_id": "call_1",
+                "result": [{"type": "text", "text": "ok"}],
+            },
+        ]
+        memory.dump_steps(discord_message, steps)
 
         self.assertEqual(
-            [
-                {"type": "user_input", "content": [{"type": "text", "text": "hi"}]},
-                {"type": "function_call", "name": "reminder"},
-                {
-                    "type": "function_result",
-                    "name": "reminder",
-                    "call_id": "call_1",
-                    "result": [{"type": "text", "text": "ok"}],
-                },
-            ],
+            steps,
             memory.get_messages(discord_message.channel.id)[0].steps_dump,
         )
 

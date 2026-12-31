@@ -5,8 +5,6 @@ from __future__ import annotations
 import io
 import itertools
 import re
-import xml.etree.ElementTree as ET
-import zipfile
 import zlib
 from pathlib import Path
 from typing import Any
@@ -253,10 +251,7 @@ def extract_pdf_text(raw_bytes: bytes) -> tuple[str, str]:
 
 def extract_docx_text(raw_bytes: bytes) -> str:
     """Extract readable text from .docx bytes (paragraphs and tables)."""
-    try:
-        from docx import Document
-    except ImportError:
-        return _extract_docx_text_xml(raw_bytes)
+    from docx import Document
 
     document = Document(io.BytesIO(raw_bytes))
     lines: list[str] = []
@@ -268,21 +263,6 @@ def extract_docx_text(raw_bytes: bytes) -> str:
             cells = [" ".join(cell.text.split()) for cell in row.cells]
             if any(cells):
                 lines.append(" | ".join(cells))
-    return "\n".join(lines).strip()
-
-
-def _extract_docx_text_xml(raw_bytes: bytes) -> str:
-    """Pure-Python fallback reading word/document.xml directly from a .docx zip."""
-    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as archive:
-        xml_bytes = archive.read("word/document.xml")
-    root = ET.fromstring(xml_bytes)
-    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    lines: list[str] = []
-    for para in root.iter(f"{ns}p"):
-        texts = [node.text for node in para.iter(f"{ns}t") if node.text]
-        line = "".join(texts).strip()
-        if line:
-            lines.append(line)
     return "\n".join(lines).strip()
 
 
